@@ -698,6 +698,13 @@ class PageText:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
+_HTML_BLOCK_TAGS = [
+    "address", "article", "blockquote", "body", "caption", "dd", "div", "dl", "dt", "figcaption", "figure",
+    "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "main", "ol", "p", "pre", "section", "table", "td", "th",
+    "tr", "ul",
+]
+
+
 def _html_text(html: str) -> tuple[str, str]:
     from bs4 import BeautifulSoup
 
@@ -705,7 +712,23 @@ def _html_text(html: str) -> tuple[str, str]:
     title = soup.title.get_text(strip=True) if soup.title else ""
     for tag in soup(["script", "style", "noscript", "nav", "footer", "header", "form", "aside", "svg"]):
         tag.decompose()
-    text = soup.get_text("\n")
+    # Source newlines are just whitespace in HTML (outside <pre>): collapse them so hard-wrapped
+    # paragraphs read as one line. Then break lines only at block-level elements; get_text("\n") would
+    # also split at inline tags (<i>, <a>, <span>), putting every italicised word on its own line.
+    from bs4 import NavigableString
+    from bs4.element import Comment
+
+    for s in list(soup.find_all(string=True)):
+        if isinstance(s, Comment):
+            s.extract()
+        elif type(s) is NavigableString and s.find_parent("pre") is None:
+            s.replace_with(re.sub(r"\s+", " ", str(s)))
+    for tag in soup.find_all(_HTML_BLOCK_TAGS):
+        tag.insert_before("\n")
+        tag.append("\n")
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    text = soup.get_text("")
     lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines()]
     out, blank = [], False
     for ln in lines:

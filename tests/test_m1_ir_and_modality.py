@@ -205,6 +205,16 @@ def test_documents_docx_pptx_html_parsed(audited):
     assert "headquartered in Paris" in text and "var x" not in text and "Home | About" not in text
 
 
+def test_html_inline_tags_do_not_break_lines():
+    html = ("<html><body><h1>Title</h1><p>The sea of <i>Galilee</i>, then <a href='#'>Cæsarea "
+            "<span>Philippi</span></a>.</p><p>Second<br/>line</p><ul><li>one</li><li>two</li></ul>"
+            "<p>A hard-\n   wrapped\nparagraph <!-- note --></p><pre>keep\n  this</pre></body></html>")
+    _, text = mr._html_text(html)
+    assert text.splitlines() == ["Title", "", "The sea of Galilee, then Cæsarea Philippi.", "",
+                                 "Second", "line", "", "one", "", "two", "", "A hard- wrapped paragraph", "",
+                                 "keep", "this"]
+
+
 def test_url_manifest_discovery(tmp_path):
     (tmp_path / "sources.urls").write_text("# comment\nhttps://a.example/x\nnot-a-url\nhttps://b.example/y\n")
     files, urls, missing = mr.discover([str(tmp_path), "https://c.example/z", str(tmp_path / "nope")])

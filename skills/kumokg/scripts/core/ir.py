@@ -353,6 +353,9 @@ class EntityClass(BaseModel):
     properties: dict[str, PropertySchema] = Field(default_factory=dict)
     examples: list[GroundedExample] = Field(default_factory=list)
     seed_terms: list[str] = Field(default_factory=list)
+    # Token-overlap entity resolution ("Voss" -> "Elena Voss"). Turn off for classes of ideas or terms, where a
+    # shorter name is usually a different entity ("Love" vs "Spirit of Love"); exact names and aliases still merge.
+    fuzzy_merge: bool = True
 
 
 class RelationRule(BaseModel):

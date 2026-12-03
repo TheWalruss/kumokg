@@ -323,7 +323,8 @@ class EntityResolver:
         toks = _tokens(key)
         matches = []
         raw = normalize_text(name)
-        if toks:
+        cls = self.ont.get_class(label)
+        if toks and (cls is None or cls.fuzzy_merge):
             for k, canon in names.items():
                 ct = _tokens(k)
                 if not ct:

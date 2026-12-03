@@ -11,8 +11,8 @@ import pytest
 
 from core import media_prep, patcher, verifier, worker_pool as wp
 from core.ir import (
-    Candidate, EntityRef, ImageEvidence, JsonEvidence, NotebookEvidence, TableEvidence, TextEvidence, WebEvidence,
-    iter_jsonl, read_json, sha256_file, write_json, write_jsonl,
+    Candidate, EntityClass, EntityRef, ImageEvidence, JsonEvidence, NotebookEvidence, Ontology, TableEvidence,
+    TextEvidence, WebEvidence, iter_jsonl, read_json, sha256_file, write_json, write_jsonl,
 )
 
 
@@ -425,6 +425,17 @@ def test_entity_resolution_alias_token_overlap_and_ambiguity(synthetic_ws):
     assert sister["name"] == "Elena Voss's Sister" and sister["method"] == "new"
     team = res.resolve(EntityRef(name="Acme Robotics Hardware Team", label="Company"))
     assert team["name"] != "Acme Robotics"
+
+
+def test_entity_resolution_fuzzy_merge_off_keeps_short_concepts_apart():
+    ont = Ontology(entity_classes=[EntityClass(name="Concept", fuzzy_merge=False), EntityClass(name="Person")])
+    res = verifier.EntityResolver(ont)
+    res.register("Concept", "Spirit of Love", ["spirit of love"])
+    res.register("Person", "Jacob Behmen")
+    love = res.resolve(EntityRef(name="Love", label="Concept"))
+    assert love["name"] == "Love" and love["method"] == "new"
+    assert res.resolve(EntityRef(name="the spirit of love", label="Concept"))["name"] == "Spirit of Love"
+    assert res.resolve(EntityRef(name="Behmen", label="Person"))["method"] == "token_overlap"
 
 
 def test_cross_source_contradiction_detected_and_reported_by_doctor(synthetic_ws):
