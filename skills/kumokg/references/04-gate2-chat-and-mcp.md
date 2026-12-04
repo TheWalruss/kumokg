@@ -144,10 +144,17 @@ mystic; }`, restyles it under `:root[data-style="mystic"]`, and refines it with 
 {"classColors": {"CelestialBody": "#d7deea"},
  "glyphs": {"names": {"Sun": "☉", "Mercury": "☿"}, "classes": {"Practice": "⚗"}},
  "threads": {"negative": ["DENIES"], "identity": ["IDENTIFIED_WITH"], "faint": ["MENTIONS"]},
- "epigraph": {"names": ["Emerald Tablet"], "predicates": ["AFFIRMS"], "min": 60, "max": 190, "every": 30}}
+ "epigraph": {"names": ["Emerald Tablet"], "predicates": ["AFFIRMS"], "min": 60, "max": 190, "every": 30},
+ "backdrops": {"explorer": {"src": "/theme/images/a.jpg", "opacity": 0.2, "credit": "Artist, Title (1617)", "href": "https://..."}},
+ "plates": [{"names": ["Sun"], "src": "/theme/images/b.jpg", "credit": "Title (16th century)", "href": "https://..."}]}
 ```
 
-Glyphs are drawn on a node when it is large enough on screen; names match case-insensitively.
+Glyphs are drawn on a node when it is large enough on screen; names match case-insensitively. A backdrop
+(`explorer` or `paths`) is drawn faintly into the sky and should be light lines on black; its credit links from a corner
+of the stage. A plate is shown at the top of a matching entity's drawer. Both appear in the Mystical style only. The
+sky, threads and labels take their colours from `--mystic-sky`, `--mystic-nebula-1`, `--mystic-nebula-2`,
+`--mystic-stars` (a list), `--mystic-spark`, `--mystic-thread`, `--mystic-thread-neg`, `--mystic-thread-id`,
+`--mystic-label-bg`, `--mystic-label-line` and `--mystic-label-font`.
 
 **Source titles.** An optional `.kumokg/source-titles.json` (`{"<doc_id or file name>": "Title"}`) names sources by
 title instead of file name everywhere the Studio, search and citations name them.

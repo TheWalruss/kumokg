@@ -51,3 +51,39 @@ export function mountEpigraph(stage, { onPick = () => {} } = {}) {
   mysticConfig().then(schedule);
   return { hide(on) { suppressed = !!on; box.hidden = suppressed || !isMystic() || !current; } };
 }
+
+// A faint engraving behind the graph on `page` ("explorer", "paths"), with its credit in a corner of the stage.
+// mystic.json: "backdrops": {"explorer": {"src": "/theme/images/x.jpg", "credit": "Artist, Title (1617)",
+// "href": "https://...", "opacity": 0.16}}. The image should be light lines on black: it is added to the sky.
+export function mountBackdrop(gc, stage, page) {
+  const credit = el("a", { class: "backdrop-credit", hidden: true, target: "_blank", rel: "noopener" });
+  stage.append(credit);
+  let loaded = null;
+  const apply = () => {
+    const b = isMystic() && styleState.cfg && styleState.cfg.backdrops && styleState.cfg.backdrops[page];
+    if (!b) { gc.setBackdrop(null); credit.hidden = true; return; }
+    credit.textContent = b.credit || "";
+    if (b.href) credit.href = b.href; else credit.removeAttribute("href");
+    credit.hidden = !b.credit;
+    if (loaded && loaded.src.endsWith(b.src)) { gc.setBackdrop(loaded, { opacity: b.opacity || 0.16 }); return; }
+    const img = new Image();
+    img.onload = () => { loaded = img; gc.setBackdrop(img, { opacity: b.opacity || 0.16 }); };
+    img.src = b.src;
+  };
+  window.addEventListener("kumo-style", apply);
+  mysticConfig().then(apply);
+}
+
+// A plate (an engraving or illumination) for an entity, shown at the top of its drawer in the mystical style.
+// mystic.json: "plates": [{"names": ["Sun"], "src": "/theme/images/y.jpg", "credit": "...", "href": "https://..."}];
+// names match the entity's name case-insensitively. Returns an element, or null.
+export function plateFor(name) {
+  const plates = isMystic() && styleState.cfg && styleState.cfg.plates;
+  if (!plates || !name) return null;
+  const key = String(name).toLowerCase();
+  const p = plates.find(x => (x.names || []).some(n => n.toLowerCase() === key));
+  if (!p) return null;
+  return el("figure", { class: "plate" },
+    el("img", { src: p.src, alt: p.alt || p.credit || "", loading: "lazy" }),
+    p.credit ? el("figcaption", {}, p.href ? el("a", { href: p.href, target: "_blank", rel: "noopener" }, p.credit) : p.credit) : null);
+}

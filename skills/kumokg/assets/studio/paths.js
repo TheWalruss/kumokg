@@ -3,7 +3,7 @@
 import { api, el, $, toast, connectSSE, initTopbar, renderEvidence, triple, colorMap, classColor, clsBadge, clientLog,
   trapErrors, debounce, loadingEl } from "/assets/kumo.js";
 import { GraphCanvas } from "/assets/graph-canvas.js";
-import { bindStyle } from "/assets/mystic.js";
+import { bindStyle, mountBackdrop } from "/assets/mystic.js";
 
 trapErrors("paths");
 
@@ -16,6 +16,7 @@ const gc = new GraphCanvas($("#graph"), { onSelect: (s) => s ? openDrawer(s) : c
 gc.setEdgeLabels(true);
 gc.setColor((n) => classColor(n.label));
 bindStyle(gc, () => gc.setColor((n) => classColor(n.label)));
+mountBackdrop(gc, $("#stage"), "paths");
 
 // ------------------------------------------------------------------------------------------ autocomplete
 function autocomplete(input, slot) {

@@ -4,7 +4,7 @@
 import { api, el, $, toast, connectSSE, initTopbar, renderEvidence, triple, colorMap, classColor, fmtPct, PALETTE,
   popover, closePopover, clientLog, trapErrors, debounce, clsBadge, loadingEl } from "/assets/kumo.js";
 import { GraphCanvas } from "/assets/graph-canvas.js";
-import { bindStyle, mountEpigraph } from "/assets/mystic.js";
+import { bindStyle, mountEpigraph, mountBackdrop, plateFor } from "/assets/mystic.js";
 
 trapErrors("explorer");
 
@@ -44,6 +44,7 @@ const gc = new GraphCanvas($("#graph"), {
 
 // mystical or plain drawing (kumo.js style switch); the epigraph quotes the graph's own evidence
 bindStyle(gc, () => { gc.setColor(nodeColor, classColor); if (view) renderLegend(); });
+mountBackdrop(gc, $("#stage"), "explorer");
 // class chips in an open drawer take the new colours too
 window.addEventListener("kumo-style", () => { if (gc.selected && $("#drawer").classList.contains("open")) openDrawer(gc.selected); });
 const epigraph = mountEpigraph($("#stage"), {
@@ -423,6 +424,7 @@ async function openDrawer(sel) {
         d.kind === "node" ? el("a", { class: "btn small", href: `/paths?from=${encodeURIComponent(d.id)}` }, "Find paths") : null,
         d.kind === "node" && path.length ? el("button", { type: "button", class: "small", onclick: () => collapse(path[path.length - 1]) }, "Fold into its group") : null,
         d.kind === "edge" ? [entityButton(d.source, d.source_name), entityButton(d.target, d.target_name)] : null),
+      d.kind === "node" ? plateFor(d.name) : null,
       head,
       inc && inc.total ? el("div", { class: "stack", style: { gap: "5px" } },
         el("h3", {}, inc.relations.length < inc.total ? `Relations (${inc.relations.length} of ${inc.total})` : `Relations (${inc.total})`),
@@ -485,7 +487,7 @@ async function linkDrawer(id, body) {
   const r = await api(`/api/link?${p}`);
   $("#drawer-title").textContent = `${fmtN(r.total)} relations`;
   fill(body,
-    el("div", { class: "small" }, el("b", {}, e.s.label), el("span", { class: "muted" }, "  ⇄  "), el("b", {}, e.t.label)),
+    el("div", { class: "small" }, el("b", {}, e.s.text), el("span", { class: "muted" }, "  ⇄  "), el("b", {}, e.t.text)),
     el("div", { class: "chips" }, r.by_predicate.map(([pr, n]) => el("span", { class: "chip" }, `${pr} ${n}`))),
     r.relations.map(x => el("div", { class: "result", onclick: () => { openDrawer({ kind: "edge", id: x.id }); } }, triple(x.source_name, x.type, x.target_name))),
     r.relations.length < r.total ? el("div", { class: "muted small" }, `${fmtN(r.total - r.relations.length)} more not listed`) : null);

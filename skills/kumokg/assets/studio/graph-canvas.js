@@ -187,23 +187,24 @@ function glowSprite(cache, color) {
   return c;
 }
 
-// The night sky: a fixed field of faint stars and two soft nebulae, tiled behind the graph.
-function skyTile(w, h, dpr) {
+// The night sky: a fixed field of faint stars and two soft nebulae, tiled behind the graph. `col` holds the theme's
+// colours: nebulae (two CSS colours with alpha) and stars (a list).
+function skyTile(w, h, dpr, col) {
   const c = document.createElement("canvas");
   c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
   const g = c.getContext("2d");
   g.scale(dpr, dpr);
   const rnd = seeded(7);
-  for (const [x, y, r, col] of [[0.22, 0.3, 0.55, "rgba(70,52,120,0.16)"], [0.78, 0.72, 0.5, "rgba(32,74,96,0.13)"]]) {
+  for (const [x, y, r, c] of [[0.22, 0.3, 0.55, col.nebula1], [0.78, 0.72, 0.5, col.nebula2]]) {
     const grad = g.createRadialGradient(x * w, y * h, 0, x * w, y * h, r * Math.max(w, h));
-    grad.addColorStop(0, col); grad.addColorStop(1, "rgba(0,0,0,0)");
+    grad.addColorStop(0, c); grad.addColorStop(1, "rgba(0,0,0,0)");
     g.fillStyle = grad; g.fillRect(0, 0, w, h);
   }
   const n = Math.round((w * h) / 1900);
   for (let i = 0; i < n; i++) {
     const x = rnd() * w, y = rnd() * h, big = rnd() > 0.965;
     g.globalAlpha = big ? 0.75 : 0.18 + rnd() * 0.42;
-    g.fillStyle = rnd() > 0.85 ? "#cfd8ff" : rnd() > 0.7 ? "#ffe2b0" : "#f5ecd7";
+    g.fillStyle = col.stars[Math.floor(rnd() * col.stars.length)];
     g.beginPath(); g.arc(x, y, big ? 1.1 + rnd() * 0.6 : 0.3 + rnd() * 0.6, 0, Math.PI * 2); g.fill();
   }
   const twinkle = Array.from({ length: Math.round(n / 40) }, () => ({ x: rnd() * w, y: rnd() * h, p: rnd() * 6.28, s: 0.6 + rnd() * 1.4 }));
@@ -273,6 +274,7 @@ export class GraphCanvas {
     this.glow = new Map();
     this.sky = null;
     this.comet = null;
+    this.backdrop = null;   // an engraving drawn faintly into the sky (setBackdrop)
     this.setStyle(false);
     this._bind();
     new ResizeObserver(() => this.resize()).observe(canvas);
@@ -346,8 +348,8 @@ export class GraphCanvas {
       }
       const node = { ...d, kind: d.kind || "node", x, y, vx: 0, vy: 0, fixed: prev ? prev.fixed : false, fresh: !prev };
       node.r = GraphCanvas.radius(node);
-      node.label = GraphCanvas.display(node);
-      node.tw = ctx.measureText(node.label).width;
+      node.text = GraphCanvas.display(node);  // `label` stays the entity class
+      node.tw = ctx.measureText(node.text).width;
       this.byId.set(d.id, node);
       return node;
     });
@@ -417,6 +419,13 @@ export class GraphCanvas {
       };
       requestAnimationFrame(step);
     }
+    this.draw();
+  }
+
+  // An image drawn faintly behind the graph in the mystical style: light lines on black, added to the sky, fitted
+  // inside the canvas and moving a little with the view. null removes it.
+  setBackdrop(img, { opacity = 0.16 } = {}) {
+    this.backdrop = img ? { img, opacity } : null;
     this.draw();
   }
 
@@ -853,7 +862,7 @@ export class GraphCanvas {
       ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
     } else {
       ctx.beginPath(); ctx.arc(n.x - core * 0.25, n.y - core * 0.25, core * 0.38, 0, Math.PI * 2);
-      ctx.fillStyle = "#fff8e7"; ctx.globalAlpha = a * 0.7; ctx.fill(); ctx.globalAlpha = a;
+      ctx.fillStyle = C.spark; ctx.globalAlpha = a * 0.7; ctx.fill(); ctx.globalAlpha = a;
     }
     if (n.kind !== "cluster" && (n.degree || 0) === 0) {
       ctx.setLineDash([2 / k, 3 / k]);
@@ -929,6 +938,8 @@ export class GraphCanvas {
       threadNeg: cssVar("--mystic-thread-neg", "#aeb6c4"), threadId: cssVar("--mystic-thread-id", "#ffe39a"),
       ink: cssVar("--mystic-glyph-ink", "#14100a"), serif: cssVar("--mystic-label-font", cssVar("--serif", "Georgia, serif")),
       glyphFont: cssVar("--mystic-glyph-font", '"Noto Sans Symbols 2", "Noto Sans Symbols", "Segoe UI Symbol", "Segoe UI Historic", serif'),
+      spark: cssVar("--mystic-spark", "#fff3c4"), labelBgM: cssVar("--mystic-label-bg", "rgba(7,8,13,0.62)"),
+      labelLine: cssVar("--mystic-label-line", "rgba(212,175,106,0.28)"),
     });
     const dpr = this.dpr || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -936,7 +947,22 @@ export class GraphCanvas {
     if (M) {
       ctx.fillStyle = C.sky;
       ctx.fillRect(0, 0, this.w, this.h);
-      if (!this.sky || this.sky.w !== this.w || this.sky.h !== this.h) this.sky = skyTile(this.w, this.h, dpr);
+      if (!this.sky || this.sky.w !== this.w || this.sky.h !== this.h) {
+        this.sky = skyTile(this.w, this.h, dpr, {
+          nebula1: cssVar("--mystic-nebula-1", "rgba(70,52,120,0.16)"), nebula2: cssVar("--mystic-nebula-2", "rgba(32,74,96,0.13)"),
+          stars: cssVar("--mystic-stars", "#cfd8ff, #ffe2b0, #f5ecd7, #f5ecd7").split(",").map(s => s.trim()).filter(Boolean),
+        });
+      }
+      if (this.backdrop && this.backdrop.img.complete && this.backdrop.img.naturalWidth) {
+        const { img, opacity } = this.backdrop;
+        const s = Math.min(this.w / img.naturalWidth, this.h / img.naturalHeight) * 0.96;
+        const bw = img.naturalWidth * s, bh = img.naturalHeight * s;
+        ctx.globalCompositeOperation = "lighter";
+        ctx.globalAlpha = opacity;
+        ctx.drawImage(img, (this.w - bw) / 2 + this.view.x * 0.015, (this.h - bh) / 2 + this.view.y * 0.015, bw, bh);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
+      }
       // the sky drifts slowly and moves a little with the view (parallax), wrapping around
       const ox = ((this.view.x * 0.04 - (motion ? now * 0.003 : 0)) % this.w + this.w) % this.w;
       const oy = ((this.view.y * 0.04) % this.h + this.h) % this.h;
@@ -944,7 +970,7 @@ export class GraphCanvas {
         ctx.drawImage(this.sky.canvas, ox + dx, oy + dy, this.w, this.h);
       }
       if (motion) {
-        ctx.fillStyle = "#fff6dc";
+        ctx.fillStyle = C.spark;
         for (const s of this.sky.twinkle) {
           ctx.globalAlpha = 0.15 + 0.6 * (0.5 + 0.5 * Math.sin(now * 0.001 * s.s + s.p));
           const x = (s.x + ox) % this.w, y = (s.y + oy) % this.h;
@@ -1098,7 +1124,7 @@ export class GraphCanvas {
           const t = ((now / 1000) * (p.hot ? 0.32 : 0.18) + ph + off) % 1;
           const q = bez(p.g.ax, p.g.ay, p.g.cx, p.g.cy, p.g.bx, p.g.by, t);
           ctx.globalAlpha = (p.hot ? 0.95 : 0.55) * Math.sin(Math.PI * t);
-          ctx.fillStyle = "#fff3c4";
+          ctx.fillStyle = C.spark;
           ctx.beginPath(); ctx.arc(q.x, q.y, p.hot ? pr * 1.3 : pr, 0, Math.PI * 2); ctx.fill();
         }
       }
@@ -1112,7 +1138,7 @@ export class GraphCanvas {
             if (q < 0 || q > 1) continue;
             const pt = this._cometPoint(segs, q);
             ctx.globalAlpha = (1 - i / 23) * 0.9;
-            ctx.fillStyle = i === 0 ? "#ffffff" : C.threadId;
+            ctx.fillStyle = i === 0 ? C.spark : C.threadId;
             ctx.beginPath(); ctx.arc(pt.x, pt.y, ((i === 0 ? 4.2 : 3.2) * (1 - i / 26)) / Math.sqrt(k), 0, Math.PI * 2); ctx.fill();
           }
         }
@@ -1240,9 +1266,9 @@ export class GraphCanvas {
         nNodes++;
         ctx.globalAlpha = it.alpha;
         roundRect(ctx, r.x, r.y, r.w, r.h, 5);
-        ctx.fillStyle = M ? "rgba(7,8,13,0.62)" : C.labelBg;
+        ctx.fillStyle = M ? C.labelBgM : C.labelBg;
         ctx.fill();
-        ctx.strokeStyle = M ? "rgba(212,175,106,0.28)" : it.node.kind === "cluster" ? C.edge : C.border;
+        ctx.strokeStyle = M ? C.labelLine : it.node.kind === "cluster" ? C.edge : C.border;
         ctx.lineWidth = 1;
         if (it.node.kind === "cluster" || M) ctx.setLineDash(M && it.node.kind !== "cluster" ? [] : [3, 2]);
         if (!M || it.node.kind === "cluster" || it.priority >= 8e5) ctx.stroke();
@@ -1252,7 +1278,7 @@ export class GraphCanvas {
         ctx.fillStyle = C.text;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(it.node.label, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
+        ctx.fillText(it.node.text, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
       } else {
         nEdges++;
         ctx.globalAlpha = 0.95;
