@@ -63,6 +63,8 @@ def normalize_filters(raw: dict[str, Any]) -> dict[str, Any]:
         # unconnected entities (no relation left after the other filters): "" shows all, "hide" or "only"
         "isolated": ("hide" if _truthy(raw.get("hide_isolated")) else
                      str(raw.get("isolated") or "").lower() if str(raw.get("isolated") or "").lower() in ("hide", "only") else ""),
+        # predicates that do not count as a connection for that filter ("MENTIONS": every entity is on some page)
+        "isolated_ignore": sorted(set(_csv(raw.get("isolated_ignore")))),
     }
     return f
 
@@ -224,7 +226,8 @@ class KBIndex:
             keep = hit
         edges = [e for e in edges if e.source_id in keep and e.target_id in keep]
         if f["isolated"]:
-            touched = {x for e in edges for x in (e.source_id, e.target_id)}
+            ignore = set(f.get("isolated_ignore") or ())
+            touched = {x for e in edges if e.type not in ignore for x in (e.source_id, e.target_id)}
             if f["isolated"] == "hide":
                 keep &= touched
             else:

@@ -177,6 +177,12 @@ def test_view_expand_collapse_reveal_and_filters(tmp_path):
     assert kb.view({"isolated": "hide"}, budget=1000)["counts"]["nodes"] == 400
     only = kb.view({"isolated": "only"}, budget=1000)["counts"]
     assert only["nodes"] == kb.view({}, budget=2000)["counts"]["nodes"] - 400 > 0 and only["edges"] == 0
+    # edges of an ignored predicate do not count as a connection (page mentions, say)
+    some = kb.view({"isolated": "only", "isolated_ignore": "BRIDGES"}, budget=1000)["counts"]["nodes"]
+    assert some >= only["nodes"]
+    every = ",".join(p for p, _ in kb.view({}, budget=2000)["predicates"])
+    assert kb.view({"isolated": "only", "isolated_ignore": every}, budget=2000)["counts"]["nodes"] ==         kb.view({}, budget=2000)["counts"]["nodes"]
+    assert kb.view({"isolated": "hide", "isolated_ignore": every}, budget=1000)["counts"]["nodes"] == 0
 
 
 def test_source_stats_link_bibliography(tmp_path, synthetic_ws):

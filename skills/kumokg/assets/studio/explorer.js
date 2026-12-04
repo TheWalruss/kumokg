@@ -19,7 +19,7 @@ let playTimer = null;
 let reported = false;
 let ticket = 0;
 
-const filters = { q: "", nbrs: false, doc: "", minConf: 0, isolated: "" };
+const filters = { q: "", nbrs: false, doc: "", minConf: 0, isolated: "", isoIgnore: false };
 const hiddenLabels = new Set();
 const hiddenPreds = new Set();
 const hiddenMods = new Set();
@@ -60,6 +60,7 @@ function filterParams() {
   if (filters.doc) p.set("doc", filters.doc);
   if (filters.minConf > 0) p.set("min_conf", String(filters.minConf));
   if (filters.isolated) p.set("isolated", filters.isolated);
+  if (filters.isolated && filters.isoIgnore) p.set("isolated_ignore", "MENTIONS");
   if (hiddenLabels.size) p.set("hide_classes", [...hiddenLabels].join(","));
   if (hiddenMods.size) p.set("hide_mods", [...hiddenMods].join(","));
   if (hiddenPreds.size && view) {
@@ -82,6 +83,7 @@ async function loadView() {
   const v = await api(`/api/view?${p}`);
   if (mine !== ticket) return;
   view = v;
+  syncIsoIgnore();
   colorMap(view.labels);
   breakpoints = view.temporal_breakpoints;
   gc.setData(view.items, [...view.edges, ...view.links]);
@@ -564,12 +566,19 @@ $("#edge-labels").addEventListener("click", (e) => {
 });
 $("#f-q").addEventListener("input", debounce(() => { filters.q = $("#f-q").value.trim(); refilter(); }, 300));
 $("#f-nbrs").addEventListener("change", (e) => { filters.nbrs = e.target.checked; if (filters.q) refilter(); });
-$("#f-isolated").addEventListener("change", (e) => { filters.isolated = e.target.value; refilter(); });
+$("#f-isolated").addEventListener("change", (e) => { filters.isolated = e.target.value; syncIsoIgnore(); refilter(); });
+$("#f-isoign").addEventListener("change", (e) => { filters.isoIgnore = e.target.checked; if (filters.isolated) refilter(); });
+// "not counting mentions" only makes sense with the unconnected filter on and MENTIONS edges in the graph
+function syncIsoIgnore() {
+  const has = !!(view && (view.predicates || []).some(([p]) => p === "MENTIONS"));
+  $("#f-isoign-row").hidden = !(filters.isolated && (has || filters.isoIgnore));
+}
 $("#f-doc").addEventListener("change", (e) => { filters.doc = e.target.value; refilter(); });
 $("#f-conf").addEventListener("input", (e) => { $("#f-conf-v").textContent = Number(e.target.value).toFixed(2); });
 $("#f-conf").addEventListener("change", (e) => { filters.minConf = Number(e.target.value); refilter(); });
 $("#reset-filters").addEventListener("click", () => {
-  Object.assign(filters, { q: "", nbrs: false, doc: "", minConf: 0, isolated: "" });
+  Object.assign(filters, { q: "", nbrs: false, doc: "", minConf: 0, isolated: "", isoIgnore: false });
+  $("#f-isoign").checked = false; $("#f-isoign-row").hidden = true;
   hiddenLabels.clear(); hiddenPreds.clear(); hiddenMods.clear();
   $("#f-q").value = ""; $("#f-nbrs").checked = false; $("#f-isolated").value = ""; $("#f-doc").value = ""; $("#f-conf").value = "0";
   $("#f-conf-v").textContent = "0.00";
@@ -629,6 +638,7 @@ initTopbar("explorer").then(async () => {
   if (qp.get("filter")) { filters.q = qp.get("filter"); $("#f-q").value = filters.q; }
   if (qp.get("doc")) filters.doc = qp.get("doc");
   if (["hide", "only"].includes(qp.get("isolated"))) { filters.isolated = qp.get("isolated"); $("#f-isolated").value = filters.isolated; }
+  if (qp.get("isolated_ignore") === "MENTIONS") { filters.isoIgnore = true; $("#f-isoign").checked = true; }
   if (qp.get("hide")) qp.get("hide").split(",").filter(Boolean).forEach(l => hiddenLabels.add(l));
   if (qp.get("budget")) { budget = Math.max(50, Math.min(1500, Number(qp.get("budget")) || 150)); $("#budget").value = budget; $("#budget-v").textContent = budget; }
   loadHealth();

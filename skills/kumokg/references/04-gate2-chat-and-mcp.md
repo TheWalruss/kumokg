@@ -62,10 +62,11 @@ breakpoints, provenance drawer, live SSE badge, health bar and one-click export 
 
 The Explorer never loads the whole graph. `/api/view` applies the filters (class, predicate, name text with optional
 neighbours, source document, minimum confidence, modality, and connected / only connected / only unconnected, where
-unconnected means no relation left after the other filters) on the server and, when more entities match
+unconnected means no relation left after the other filters; `isolated_ignore=MENTIONS`, the "not counting mentions"
+box, leaves page mentions out of that count) on the server and, when more entities match
 than the detail budget (default 150 items), folds them into a deterministic Louvain cluster tree (leaves of at most 60
 entities). Groups open on double-click, on zoom, or by themselves as a filter narrows the match; relations between
-folded groups are drawn as counted links. Deep links: `/explorer?select=<id>&filter=<text>&doc=<doc_id>&hide=Page&isolated=only`.
+folded groups are drawn as counted links. Deep links: `/explorer?select=<id>&filter=<text>&doc=<doc_id>&hide=Page&isolated=only&isolated_ignore=MENTIONS`.
 
 ### How the Explorer groups entities
 

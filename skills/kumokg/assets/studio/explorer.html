@@ -49,8 +49,9 @@
           <label class="check" title="Also show the direct neighbours of matching entities"><input type="checkbox" id="f-nbrs"> with neighbours</label>
         </div>
         <select id="f-doc" aria-label="Only evidence from this source"><option value="">All sources</option></select>
-        <select id="f-isolated" aria-label="Entities with or without relations" title="Unconnected: no relation left after the other filters. If every entity is mentioned on a page, untick the Page class to find entities with no other relation.">
+        <select id="f-isolated" aria-label="Entities with or without relations" title="Unconnected: no relation left after the other filters. Tick 'not counting mentions' to find entities whose only relations are page mentions.">
           <option value="">Connected and unconnected</option><option value="hide">Only connected</option><option value="only">Only unconnected</option></select>
+        <label class="check small" id="f-isoign-row" hidden title="A mention (a page naming the entity) does not count as a connection, so entities with no other relation count as unconnected"><input type="checkbox" id="f-isoign"> not counting mentions</label>
         <label class="small row" for="f-conf"><span class="muted">min. confidence</span>
           <input type="range" id="f-conf" min="0" max="1" step="0.05" value="0" style="flex:1"><span class="mono" id="f-conf-v">0.00</span></label>
       </section>
