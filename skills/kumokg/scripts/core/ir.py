@@ -769,6 +769,13 @@ class Workspace:
     def load_manifest(self) -> Manifest:
         return Manifest.model_validate(read_json(self.manifest_path))
 
+    def source_names(self, m: Manifest | None = None) -> dict[str, str]:
+        """doc_id -> the name to show for a source: its title from the optional `.kumokg/source-titles.json`
+        ({"<doc_id or file name>": "Title"}, e.g. an edition's name), else its file name."""
+        m = m or self.load_manifest()
+        titles = read_json(self.p("source-titles.json"), None) or {}
+        return {s.doc_id: titles.get(s.doc_id) or titles.get(s.name) or s.name for s in m.sources}
+
     def save_manifest(self, m: Manifest) -> None:
         m.updated_at = utcnow_iso()
         write_json(self.manifest_path, m)

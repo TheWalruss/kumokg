@@ -56,21 +56,90 @@ export function debounce(fn, ms = 200) {
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
+// ------------------------------------------------------------------------------------------ display style
+// "plain" (the default) or "mystic": a night sky with glowing nodes, golden threads, astrolabe rings, glyphs and an
+// epigraph (assets/studio/mystic.js). Both show the same information; only the drawing differs. The choice comes from
+// ?style=, then the reader's last choice (localStorage), then the theme's `--style-default: mystic`. Snapshots
+// (?snapshot) are plain unless ?style= says otherwise. The theme's mystic.json adds glyphs, class colours and the
+// epigraph's sources.
+const STYLE_KEY = "kumokg.style";
+export const REDUCED_MOTION = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const styleState = { mode: "plain", cfg: null };
+
+function initialStyle() {
+  const q = new URLSearchParams(location.search);
+  if (["mystic", "plain"].includes(q.get("style"))) return q.get("style");
+  if (q.has("snapshot")) return "plain";
+  try { const s = localStorage.getItem(STYLE_KEY); if (s === "mystic" || s === "plain") return s; } catch { /* private mode */ }
+  return getComputedStyle(document.documentElement).getPropertyValue("--style-default").trim() === "mystic" ? "mystic" : "plain";
+}
+styleState.mode = initialStyle();
+document.documentElement.dataset.style = styleState.mode;
+
+export const isMystic = () => styleState.mode === "mystic";
+
+export function setStyleMode(mode, { save = true } = {}) {
+  styleState.mode = mode === "mystic" ? "mystic" : "plain";
+  document.documentElement.dataset.style = styleState.mode;
+  if (save) try { localStorage.setItem(STYLE_KEY, styleState.mode); } catch { /* private mode */ }
+  refreshPalette();
+  document.querySelectorAll(".style-toggle").forEach(syncToggle);
+  window.dispatchEvent(new CustomEvent("kumo-style", { detail: styleState }));
+}
+
+function syncToggle(b) {
+  const on = isMystic();
+  b.setAttribute("aria-pressed", String(on));
+  b.textContent = on ? "☉ Mystical" : "Plain";
+  b.title = on ? "Mystical display: click for the plain, scholarly display" : "Plain display: click for the mystical display";
+}
+
+// The theme's mystic.json ({glyphs, classColors, threads, epigraph}), loaded once; null when the theme has none.
+let cfgPromise = null;
+export function mysticConfig() {
+  if (!cfgPromise) {
+    cfgPromise = fetch("/theme/mystic.json").then(r => (r.ok ? r.json() : null)).catch(() => null)
+      .then(c => { styleState.cfg = c || {}; refreshPalette(); return styleState.cfg; });
+  }
+  return cfgPromise;
+}
+
+// A small ouroboros (mystical) or plain text, for "loading" states.
+export function loadingEl(text = "Loading…") {
+  if (!isMystic()) return el("div", { class: "muted" }, text);
+  const svg = `<svg class="ouroboros" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="15" fill="none"
+    stroke="currentColor" stroke-width="2.4" stroke-dasharray="80 14" stroke-linecap="round"/><path d="M33.5 12.6 l5.2 -1.2
+    -1.4 5.3 z" fill="currentColor"/><circle cx="24" cy="24" r="10" fill="none" stroke="currentColor" stroke-width=".6"
+    stroke-dasharray="1 3" opacity=".7"/></svg>`;
+  return el("div", { class: "loading-mystic", role: "status" }, el("span", { html: svg }), el("span", { class: "muted" }, text));
+}
+
 // ------------------------------------------------------------------------------------------ class palette
-// A theme can replace it with a comma-separated --class-palette custom property.
-const themePalette = (getComputedStyle(document.documentElement).getPropertyValue("--class-palette") || "")
-  .split(",").map((c) => c.trim()).filter(Boolean);
-export const PALETTE = themePalette.length >= 4 ? themePalette : ["#4c7be0", "#2f9e6e", "#d0574d", "#c2902a", "#8a63d2",
+// A theme can replace it with a comma-separated --class-palette custom property (and, for the mystical style, with
+// --class-palette under html[data-style="mystic"], or per class with mystic.json's classColors).
+const DEFAULT_PALETTE = ["#4c7be0", "#2f9e6e", "#d0574d", "#c2902a", "#8a63d2",
   "#1f9bb0", "#c45391", "#6f7d8f", "#7f9a2a", "#d07a2c", "#4f93c9", "#9b6a4a"];
-const classColors = new Map();
+function readPalette() {
+  const p = (getComputedStyle(document.documentElement).getPropertyValue("--class-palette") || "")
+    .split(",").map((c) => c.trim()).filter(Boolean);
+  return p.length >= 4 ? p : DEFAULT_PALETTE;
+}
+export let PALETTE = readPalette();
+const classIndex = new Map();
+let classOverride = {};
+function refreshPalette() {
+  PALETTE = readPalette();
+  classOverride = (isMystic() && styleState.cfg && styleState.cfg.classColors) || {};
+}
 
 export function setClasses(names) {
-  [...new Set(names)].sort().forEach((n) => { if (!classColors.has(n)) classColors.set(n, PALETTE[classColors.size % PALETTE.length]); });
+  [...new Set(names)].sort().forEach((n) => { if (!classIndex.has(n)) classIndex.set(n, classIndex.size); });
 }
 
 export function classColor(name) {
-  if (!classColors.has(name)) classColors.set(name, PALETTE[classColors.size % PALETTE.length]);
-  return classColors.get(name);
+  if (classOverride[name]) return classOverride[name];
+  if (!classIndex.has(name)) classIndex.set(name, classIndex.size);
+  return PALETTE[classIndex.get(name) % PALETTE.length];
 }
 
 export function clsBadge(name) {
@@ -308,6 +377,14 @@ export function connectSSE(badge, onEvent) {
 
 export async function initTopbar(active) {
   document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("active", a.dataset.page === active));
+  const bar = document.querySelector(".topbar");
+  if (bar && !bar.querySelector(".style-toggle")) {
+    const b = el("button", { type: "button", class: "style-toggle", onclick: () => setStyleMode(isMystic() ? "plain" : "mystic") });
+    syncToggle(b);
+    const pill = bar.querySelector("#health-pill");
+    if (pill) bar.insertBefore(b, pill); else bar.append(b);
+  }
+  mysticConfig().then(() => { if (isMystic()) window.dispatchEvent(new CustomEvent("kumo-style", { detail: styleState })); });
   try {
     const st = await api("/api/status");
     const chip = document.getElementById("ws-chip");

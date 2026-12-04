@@ -1,8 +1,9 @@
 // Paths: pick two entities and see how the knowledge base connects them. The server returns the shortest path and
 // alternatives (Yen's k shortest simple paths); every hop shows its relation, direction and grounding quote.
 import { api, el, $, toast, connectSSE, initTopbar, renderEvidence, triple, colorMap, classColor, clsBadge, clientLog,
-  trapErrors, debounce } from "/assets/kumo.js";
+  trapErrors, debounce, loadingEl } from "/assets/kumo.js";
 import { GraphCanvas } from "/assets/graph-canvas.js";
+import { bindStyle } from "/assets/mystic.js";
 
 trapErrors("paths");
 
@@ -14,6 +15,7 @@ const fill = (node, ...children) => node.replaceChildren(...children.flat(Infini
 const gc = new GraphCanvas($("#graph"), { onSelect: (s) => s ? openDrawer(s) : closeDrawer() });
 gc.setEdgeLabels(true);
 gc.setColor((n) => classColor(n.label));
+bindStyle(gc, () => gc.setColor((n) => classColor(n.label)));
 
 // ------------------------------------------------------------------------------------------ autocomplete
 function autocomplete(input, slot) {
@@ -173,8 +175,9 @@ function drawGraph() {
 
 function highlight(i = active) {
   const p = result && result.paths[i];
-  if (!p) { gc.setHighlight({}); return; }
+  if (!p) { gc.setHighlight({}); gc.setComet(null); return; }
   gc.setHighlight({ nodes: p.nodes.map(n => n.id), edges: p.hops.map(h => h.id), path: p.hops.map(h => h.id) });
+  gc.setComet(p.nodes.map(n => n.id));  // drawn in the mystical style only
 }
 
 // ------------------------------------------------------------------------------------------ drawer
@@ -183,7 +186,7 @@ async function openDrawer(sel) {
   drawer.classList.add("open");
   drawer.setAttribute("aria-hidden", "false");
   const body = $("#drawer-body");
-  body.replaceChildren(el("div", { class: "muted" }, "Loading provenance…"));
+  body.replaceChildren(loadingEl("Loading provenance…"));
   try {
     const d = await api(`/api/evidence/${encodeURIComponent(sel.id)}?relations=40`);
     $("#drawer-title").textContent = d.kind === "node" ? d.name : d.type;

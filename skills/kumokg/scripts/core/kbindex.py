@@ -99,7 +99,7 @@ class KBIndex:
         self.ont = ontology if ontology is not None else (ws.load_ontology(True) or ws.load_ontology(False) or Ontology())
         m = ws.load_manifest() if ws.exists() else None
         self.sources = list(m.sources) if m else []
-        self.docs = {s.doc_id: s.name for s in self.sources}
+        self.docs = ws.source_names(m) if m else {}
         self.nodes: dict[str, Node] = self.graph.node_map()
         self.edges: list[Edge] = list(self.graph.edges)
         self.emap: dict[str, Edge] = {e.id: e for e in self.edges}

@@ -158,6 +158,80 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+// ---- mystical style helpers (see setStyle)
+function hash01(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return ((h >>> 0) % 100000) / 100000;
+}
+
+function seeded(seed) {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+// A soft radial glow of one colour, drawn once and reused (additive blending on a dark sky).
+function glowSprite(cache, color) {
+  if (cache.has(color)) return cache.get(color);
+  const c = document.createElement("canvas");
+  c.width = c.height = 96;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(48, 48, 0, 48, 48, 48);
+  grad.addColorStop(0, color);
+  grad.addColorStop(0.22, color);
+  grad.addColorStop(0.5, color + "55");
+  grad.addColorStop(1, color + "00");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 96, 96);
+  cache.set(color, c);
+  return c;
+}
+
+// The night sky: a fixed field of faint stars and two soft nebulae, tiled behind the graph.
+function skyTile(w, h, dpr) {
+  const c = document.createElement("canvas");
+  c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  const rnd = seeded(7);
+  for (const [x, y, r, col] of [[0.22, 0.3, 0.55, "rgba(70,52,120,0.16)"], [0.78, 0.72, 0.5, "rgba(32,74,96,0.13)"]]) {
+    const grad = g.createRadialGradient(x * w, y * h, 0, x * w, y * h, r * Math.max(w, h));
+    grad.addColorStop(0, col); grad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grad; g.fillRect(0, 0, w, h);
+  }
+  const n = Math.round((w * h) / 1900);
+  for (let i = 0; i < n; i++) {
+    const x = rnd() * w, y = rnd() * h, big = rnd() > 0.965;
+    g.globalAlpha = big ? 0.75 : 0.18 + rnd() * 0.42;
+    g.fillStyle = rnd() > 0.85 ? "#cfd8ff" : rnd() > 0.7 ? "#ffe2b0" : "#f5ecd7";
+    g.beginPath(); g.arc(x, y, big ? 1.1 + rnd() * 0.6 : 0.3 + rnd() * 0.6, 0, Math.PI * 2); g.fill();
+  }
+  const twinkle = Array.from({ length: Math.round(n / 40) }, () => ({ x: rnd() * w, y: rnd() * h, p: rnd() * 6.28, s: 0.6 + rnd() * 1.4 }));
+  return { canvas: c, w, h, twinkle };
+}
+
+// Text set along a circle, centred on `angle` (radians; -PI/2 is the top). Upright along the top, readable along the
+// bottom when `below`.
+function arcText(ctx, text, cx, cy, radius, angle, spacing, below = false) {
+  const widths = [...text].map(ch => ctx.measureText(ch).width + spacing);
+  const total = widths.reduce((a, b) => a + b, 0) - spacing;
+  let a = below ? angle + total / radius / 2 : angle - total / radius / 2;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  [...text].forEach((ch, i) => {
+    const half = (widths[i] - spacing) / 2 / radius;
+    a += below ? -half : half;
+    ctx.save();
+    ctx.translate(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
+    ctx.rotate(below ? a - Math.PI / 2 : a + Math.PI / 2);
+    ctx.fillText(ch, 0, 0);
+    ctx.restore();
+    a += below ? -(half + spacing / radius) : half + spacing / radius;
+  });
+  ctx.textAlign = "start";
+  ctx.textBaseline = "alphabetic";
+}
+
 // Items are entities ({kind: "node"}) or folded groups of entities ({kind: "cluster", size, labels, path}); edges are
 // relations or aggregated links between groups ({kind: "link", count, types}). The server decides what is visible
 // (see /api/view), so the canvas only ever holds a budgeted number of items.
@@ -195,6 +269,11 @@ export class GraphCanvas {
     this.running = false;
     this.placed = [];
     this.labelCounts = { nodes: 0, edges: 0, candidates: 0 };
+    this.mystic = false;    // mystical style (setStyle): night sky, glowing nodes, golden threads, astrolabe rings
+    this.glow = new Map();
+    this.sky = null;
+    this.comet = null;
+    this.setStyle(false);
     this._bind();
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
@@ -210,6 +289,7 @@ export class GraphCanvas {
     this.canvas.width = Math.round(this.w * dpr);
     this.canvas.height = Math.round(this.h * dpr);
     this.dpr = dpr;
+    this.sky = null;
     if (first && this.w > 1) {
       if (this.nodes.length) this.fit();
       else { this.view.x = this.w / 2; this.view.y = this.h / 2; }
@@ -311,6 +391,65 @@ export class GraphCanvas {
   setHighlight(h) { this.highlight = { nodes: new Set(h.nodes || []), edges: new Set(h.edges || []), path: new Set(h.path || []) }; this.draw(); }
   setEdgeLabels(on) { this.edgeLabels = !!on; this.draw(); }
   select(item) { this.selected = item; this.draw(); }
+
+  // Mystical style. cfg (the theme's mystic.json): glyphs {names: {"sun": "☉"}, classes: {"Substance": "🜔"}},
+  // threads {negative: [...], identity: [...], faint: [...]} (predicates drawn as broken silver threads, bright golden
+  // threads and faint dust). The same items, edges and arrowheads are drawn in both styles.
+  setStyle(on, cfg = {}) {
+    this.mystic = !!on;
+    const th = (cfg && cfg.threads) || {};
+    this.negPreds = new Set(th.negative || ["DENIES", "LACKS_ATTRIBUTE", "SEPARATE_FROM"]);
+    this.identPreds = new Set(th.identity || ["IDENTIFIED_WITH", "SAME_AS"]);
+    this.faintPreds = new Set(th.faint || ["MENTIONS"]);
+    const g = (cfg && cfg.glyphs) || {};
+    this.glyphNames = new Map(Object.entries(g.names || {}).map(([k, v]) => [k.toLowerCase(), v]));
+    this.glyphClasses = g.classes || {};
+    this.glow.clear();
+    this.sky = null;
+    if (this.mystic && !this.instant && !this._ambient) {
+      // ambient animation (particles, twinkling, the comet) at ~30 fps while the page is visible
+      this._ambient = true;
+      let last = 0;
+      const step = (now) => {
+        if (!this.mystic || this.instant) { this._ambient = false; return; }
+        if (!this.running && !document.hidden && now - last > 33) { last = now; this.draw(); }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
+    this.draw();
+  }
+
+  glyphOf(n) {
+    if (!this.mystic || n.kind === "cluster") return null;
+    return this.glyphNames.get(String(n.name || "").toLowerCase()) || this.glyphClasses[n.label] || null;
+  }
+
+  // A comet that runs along a chain of entities (the Paths page), once every `every` ms while it is set.
+  setComet(ids, { ms = 2400, every = 5200 } = {}) {
+    this.comet = ids && ids.length > 1 ? { ids, ms, every, start: performance.now() } : null;
+    this.draw();
+  }
+
+  _cometSegs() {
+    const segs = [];
+    const ids = this.comet.ids;
+    for (let i = 0; i + 1 < ids.length; i++) {
+      const e = this.edges.find(x => (x.source === ids[i] && x.target === ids[i + 1]) || (x.source === ids[i + 1] && x.target === ids[i]));
+      if (!e) return null;
+      segs.push({ e, rev: e.source !== ids[i] });
+    }
+    return segs;
+  }
+
+  _cometPoint(segs, p) {
+    const i = Math.min(segs.length - 1, Math.floor(p * segs.length));
+    let t = p * segs.length - i;
+    const { e, rev } = segs[i];
+    if (rev) t = 1 - t;
+    const g = this._geom(e);
+    return bez(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, Math.max(0, Math.min(1, t)));
+  }
 
   // ------------------------------------------------------------------ groups
   // Members of a group on the canvas: the group's own item if it is folded, otherwise every item inside it.
@@ -592,7 +731,7 @@ export class GraphCanvas {
     const ax = e.s.x, ay = e.s.y, bx = e.t.x, by = e.t.y;
     const dx = bx - ax, dy = by - ay;
     const d = Math.hypot(dx, dy) || 1;
-    let off = e.kind === "link" ? 0.04 * d : 0.07 * d + e.lane * 30;
+    let off = e.kind === "link" ? (this.mystic ? 0.1 : 0.04) * d : (this.mystic ? 0.15 : 0.07) * d + e.lane * 30;
     if (e.reversed) off = -off;
     const nx = -dy / d, ny = dx / d;
     return { ax, ay, bx, by, cx: (ax + bx) / 2 + nx * off, cy: (ay + by) / 2 + ny * off, d };
@@ -679,6 +818,93 @@ export class GraphCanvas {
     c.addEventListener("wheel", (ev) => { ev.preventDefault(); this.follow = null; this.zoom(Math.exp(-ev.deltaY * 0.0015), ev.offsetX, ev.offsetY); }, { passive: false });
   }
 
+  // A node in the mystical style: a glow in its class colour, a disc, and its glyph when there is room.
+  _star(ctx, n, r, alpha, C, k, ego, focus, now, motion) {
+    const col = this.colorOf(n);
+    let a = alpha;
+    if (motion && ego && focus && ego.has(n.id) && n.id !== focus.id) a *= 0.7 + 0.3 * Math.sin(now / 260 + hash01(n.id) * 6.28);
+    const spr = glowSprite(this.glow, /^#[0-9a-f]{6}$/i.test(col) ? col : "#d4af6a");
+    const gs = (n.kind === "cluster" ? 2.6 : 3.6) * r;
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = a * (n.kind === "cluster" ? 0.45 : 0.8);
+    ctx.drawImage(spr, n.x - gs / 2, n.y - gs / 2, gs, gs);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = a;
+    const glyph = this.glyphOf(n);
+    const core = n.kind === "cluster" ? r * 0.55 : glyph && r * k >= 6 ? r * 0.92 : r * 0.62;
+    ctx.beginPath(); ctx.arc(n.x, n.y, core, 0, Math.PI * 2);
+    ctx.fillStyle = col; ctx.fill();
+    if (n.kind === "cluster") {
+      // class composition as a thin outer band
+      const total = Object.values(n.labels || {}).reduce((s, v) => s + v, 0) || 1;
+      let start = -Math.PI / 2;
+      ctx.lineWidth = Math.max(1.5, r * 0.07);
+      for (const [lab, cnt] of Object.entries(n.labels || {})) {
+        const sweep = (cnt / total) * Math.PI * 2;
+        ctx.beginPath(); ctx.arc(n.x, n.y, r * 0.86, start, start + sweep);
+        ctx.strokeStyle = this.labelColor(lab); ctx.stroke();
+        start += sweep;
+      }
+    } else if (glyph && r * k >= 6) {
+      ctx.fillStyle = C.ink;
+      ctx.font = `${core * 1.35}px ${C.glyphFont}`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(glyph, n.x, n.y + core * 0.06);
+      ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+    } else {
+      ctx.beginPath(); ctx.arc(n.x - core * 0.25, n.y - core * 0.25, core * 0.38, 0, Math.PI * 2);
+      ctx.fillStyle = "#fff8e7"; ctx.globalAlpha = a * 0.7; ctx.fill(); ctx.globalAlpha = a;
+    }
+    if (n.kind !== "cluster" && (n.degree || 0) === 0) {
+      ctx.setLineDash([2 / k, 3 / k]);
+      ctx.beginPath(); ctx.arc(n.x, n.y, r + 3 / Math.sqrt(k), 0, Math.PI * 2);
+      ctx.strokeStyle = C.threadNeg; ctx.lineWidth = 0.8 / Math.sqrt(k); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const sel = this.selected && this.selected.id === n.id;
+    if (sel || this.highlight.nodes.has(n.id) || (this.hover && this.hover.id === n.id)) {
+      ctx.beginPath(); ctx.arc(n.x, n.y, r + 4 / Math.sqrt(k), 0, Math.PI * 2);
+      ctx.strokeStyle = sel ? C.threadId : C.thread; ctx.lineWidth = 1.6 / Math.sqrt(k); ctx.stroke();
+      if (sel) { ctx.beginPath(); ctx.arc(n.x, n.y, r + 7.5 / Math.sqrt(k), 0, Math.PI * 2); ctx.lineWidth = 0.7 / Math.sqrt(k); ctx.stroke(); }
+    }
+  }
+
+  // A group ring in the mystical style: an astrolabe's double ring with a graduated band, the name set along the arc
+  // (above for the opened group, below for a highlighted sub-group).
+  _astrolabe(ctx, g, ring, C, k) {
+    const col = ring.strong ? C.thread : C.threadNeg;
+    const lw = 1 / k;
+    ctx.globalAlpha = 0.05;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(g.x, g.y, g.r, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = ring.strong ? 0.85 : 0.7;
+    ctx.strokeStyle = col;
+    const band = 9 / k;
+    for (const [rr, w] of [[g.r, 1.4 * lw], [g.r + band, 0.8 * lw]]) {
+      ctx.beginPath(); ctx.arc(g.x, g.y, rr, 0, Math.PI * 2); ctx.lineWidth = w; ctx.stroke();
+    }
+    if (!ring.strong) ctx.setLineDash([1.5 * lw, 3 * lw]);
+    ctx.lineWidth = 0.7 * lw;
+    ctx.beginPath();
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      const len = i % 6 === 0 ? band : band * 0.45;
+      ctx.moveTo(g.x + Math.cos(a) * g.r, g.y + Math.sin(a) * g.r);
+      ctx.lineTo(g.x + Math.cos(a) * (g.r + len), g.y + Math.sin(a) * (g.r + len));
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (ring.name && !(g.members.length === 1 && g.members[0].id === ring.id)) {
+      const fs = 13 / k;
+      ctx.font = `italic 600 ${fs}px ${C.serif}`;
+      const text = (ring.name.length > 48 ? ring.name.slice(0, 46) + "…" : ring.name);
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = ring.strong ? C.threadId : C.threadNeg;
+      arcText(ctx, text, g.x, g.y, g.r + band + fs * 0.9, ring.strong ? -Math.PI / 2 : Math.PI / 2, 1.6 / k, !ring.strong);
+    }
+    ctx.globalAlpha = 1;
+  }
+
   labelStats() {
     return { drawn: this.placed.length, overlaps: countOverlaps(this.placed), nodeLabels: this.labelCounts.nodes,
       edgeLabels: this.labelCounts.edges, candidates: this.labelCounts.candidates, nodes: this.nodes.length, edges: this.edges.length,
@@ -695,9 +921,38 @@ export class GraphCanvas {
       labelBg: cssVar("--label-bg", "rgba(13,17,23,0.86)"), border: cssVar("--border", "#d8dde6"),
       sans: cssVar("--sans", "sans-serif"), mono: cssVar("--mono", "monospace"),
     };
+    const M = this.mystic;
+    const now = performance.now();
+    const motion = M && !this.instant;
+    if (M) Object.assign(C, {
+      sky: cssVar("--mystic-sky", "#07080d"), thread: cssVar("--mystic-thread", "#d4af6a"),
+      threadNeg: cssVar("--mystic-thread-neg", "#aeb6c4"), threadId: cssVar("--mystic-thread-id", "#ffe39a"),
+      ink: cssVar("--mystic-glyph-ink", "#14100a"), serif: cssVar("--mystic-label-font", cssVar("--serif", "Georgia, serif")),
+      glyphFont: cssVar("--mystic-glyph-font", '"Noto Sans Symbols 2", "Noto Sans Symbols", "Segoe UI Symbol", "Segoe UI Historic", serif'),
+    });
     const dpr = this.dpr || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, this.w, this.h);
+    if (M) {
+      ctx.fillStyle = C.sky;
+      ctx.fillRect(0, 0, this.w, this.h);
+      if (!this.sky || this.sky.w !== this.w || this.sky.h !== this.h) this.sky = skyTile(this.w, this.h, dpr);
+      // the sky drifts slowly and moves a little with the view (parallax), wrapping around
+      const ox = ((this.view.x * 0.04 - (motion ? now * 0.003 : 0)) % this.w + this.w) % this.w;
+      const oy = ((this.view.y * 0.04) % this.h + this.h) % this.h;
+      for (const [dx, dy] of [[0, 0], [-this.w, 0], [0, -this.h], [-this.w, -this.h]]) {
+        ctx.drawImage(this.sky.canvas, ox + dx, oy + dy, this.w, this.h);
+      }
+      if (motion) {
+        ctx.fillStyle = "#fff6dc";
+        for (const s of this.sky.twinkle) {
+          ctx.globalAlpha = 0.15 + 0.6 * (0.5 + 0.5 * Math.sin(now * 0.001 * s.s + s.p));
+          const x = (s.x + ox) % this.w, y = (s.y + oy) % this.h;
+          ctx.beginPath(); ctx.arc(x, y, 1.1, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
     const k = this.view.k;
     const focus = this.hover || this.selected;
     let ego = null;
@@ -738,6 +993,7 @@ export class GraphCanvas {
     for (const ring of this.rings) {
       const g = this.ringGeom(ring.id);
       if (!g) continue;
+      if (M) { this._astrolabe(ctx, g, ring, C, k); continue; }
       const col = ring.strong ? C.accent : C.violet;
       ctx.beginPath();
       ctx.arc(g.x, g.y, g.r, 0, Math.PI * 2);
@@ -772,6 +1028,7 @@ export class GraphCanvas {
     }
     ctx.globalAlpha = 1;
     const edgeLabelCands = [];
+    const particles = [];
     for (const e of this.edges) {
       if (!this.visible(e.s) || !this.visible(e.t)) continue;
       if (Math.max(e.s.x, e.t.x) < vw.x0 || Math.min(e.s.x, e.t.x) > vw.x1 || Math.max(e.s.y, e.t.y) < vw.y0 || Math.min(e.s.y, e.t.y) > vw.y1) continue;
@@ -784,12 +1041,24 @@ export class GraphCanvas {
       if (ego) alpha = inEgo ? 0.95 : 0.1;
       else if (anyHl) alpha = isHl ? 0.95 : 0.12;
       const inactive = e.active === false || (e.active === undefined && e.status === "superseded");
-      const color = inactive ? C.violet : onPath || isHl ? C.accent : inEgo ? C.text : C.edge;
+      let color = inactive ? C.violet : onPath || isHl ? C.accent : inEgo ? C.text : C.edge;
+      let base = link ? Math.min(7, 1 + Math.log2(e.count || 1) * 0.9) : 1.1;
+      let dash = inactive ? [6 / k, 5 / k] : [];
+      if (M) {
+        // golden threads; a denial is a broken silver thread, an identity a bright one, a page mention faint dust
+        const faint = this.faintPreds.has(e.type), neg = this.negPreds.has(e.type), ident = this.identPreds.has(e.type);
+        color = inactive ? C.violet : neg ? C.threadNeg : ident ? C.threadId : C.thread;
+        if (onPath || isHl) color = C.threadId;
+        if (neg) dash = [2.5 / k, 3.5 / k];
+        base = link ? base * 0.8 : ident ? 1.5 : faint ? 0.5 : 0.9;
+        alpha *= faint && !inEgo && !isHl ? 0.25 : link ? 0.75 : 0.62;
+        if (alpha > 0.3 && !faint && !link && particles.length < 600) particles.push({ e, g, hot: inEgo || isHl, color });
+        ctx.globalCompositeOperation = "lighter";
+      }
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = color;
-      const base = link ? Math.min(7, 1 + Math.log2(e.count || 1) * 0.9) : 1.1;
       ctx.lineWidth = (onPath ? 2.6 : isHl || inEgo ? Math.max(1.8, base) : base) / Math.sqrt(k);
-      ctx.setLineDash(inactive ? [6 / k, 5 / k] : []);
+      ctx.setLineDash(dash);
       ctx.beginPath();
       ctx.moveTo(g.ax, g.ay);
       ctx.quadraticCurveTo(g.cx, g.cy, g.bx, g.by);
@@ -810,6 +1079,7 @@ export class GraphCanvas {
         ctx.closePath();
         ctx.fill();
       }
+      ctx.globalCompositeOperation = "source-over";
       const autoLabel = onPath || (inEgo && !hubFocus);
       if (autoLabel || (this.edgeLabels && alpha > 0.4)) {
         const mid = bez(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, 0.5);
@@ -818,11 +1088,44 @@ export class GraphCanvas {
         edgeLabelCands.push({ e, mid, text, priority: autoLabel ? 850000 : -1000 + (e.confidence || 0) * 100 + (e.count || 0), color: onPath || isHl ? C.accent : C.muted });
       }
     }
+    if (motion) {
+      // light running along each thread from source to target: the direction of the relation
+      ctx.globalCompositeOperation = "lighter";
+      const pr = 1.7 / Math.sqrt(k);
+      for (const p of particles) {
+        const ph = hash01(p.e.id);
+        for (const off of p.hot ? [0, 0.33, 0.66] : [0]) {
+          const t = ((now / 1000) * (p.hot ? 0.32 : 0.18) + ph + off) % 1;
+          const q = bez(p.g.ax, p.g.ay, p.g.cx, p.g.cy, p.g.bx, p.g.by, t);
+          ctx.globalAlpha = (p.hot ? 0.95 : 0.55) * Math.sin(Math.PI * t);
+          ctx.fillStyle = "#fff3c4";
+          ctx.beginPath(); ctx.arc(q.x, q.y, p.hot ? pr * 1.3 : pr, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      if (this.comet) {
+        const segs = this._cometSegs();
+        const c = this.comet;
+        const p = ((now - c.start) % c.every) / c.ms;
+        if (segs && p <= 1.15) {
+          for (let i = 22; i >= 0; i--) {
+            const q = p - i * 0.009;
+            if (q < 0 || q > 1) continue;
+            const pt = this._cometPoint(segs, q);
+            ctx.globalAlpha = (1 - i / 23) * 0.9;
+            ctx.fillStyle = i === 0 ? "#ffffff" : C.threadId;
+            ctx.beginPath(); ctx.arc(pt.x, pt.y, ((i === 0 ? 4.2 : 3.2) * (1 - i / 26)) / Math.sqrt(k), 0, Math.PI * 2); ctx.fill();
+          }
+        }
+      }
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+    }
     for (const n of this.nodes) {
       if (!this.visible(n) || !inView(n)) continue;
       const alpha = nodeAlpha(n);
       const r = this._r(n);
       ctx.globalAlpha = alpha;
+      if (M) { this._star(ctx, n, r, alpha, C, k, ego, focus, now, motion); continue; }
       if (n.kind === "cluster") {
         ctx.beginPath();
         ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
@@ -937,14 +1240,15 @@ export class GraphCanvas {
         nNodes++;
         ctx.globalAlpha = it.alpha;
         roundRect(ctx, r.x, r.y, r.w, r.h, 5);
-        ctx.fillStyle = C.labelBg;
+        ctx.fillStyle = M ? "rgba(7,8,13,0.62)" : C.labelBg;
         ctx.fill();
-        ctx.strokeStyle = it.node.kind === "cluster" ? C.edge : C.border;
+        ctx.strokeStyle = M ? "rgba(212,175,106,0.28)" : it.node.kind === "cluster" ? C.edge : C.border;
         ctx.lineWidth = 1;
-        if (it.node.kind === "cluster") ctx.setLineDash([3, 2]);
-        ctx.stroke();
+        if (it.node.kind === "cluster" || M) ctx.setLineDash(M && it.node.kind !== "cluster" ? [] : [3, 2]);
+        if (!M || it.node.kind === "cluster" || it.priority >= 8e5) ctx.stroke();
         ctx.setLineDash([]);
-        ctx.font = `${it.priority >= 8e5 ? 650 : it.node.kind === "cluster" ? 600 : 550} 12px ${C.sans}`;
+        ctx.font = M ? `${it.priority >= 8e5 ? "italic 600" : "500"} 13.5px ${C.serif}`
+          : `${it.priority >= 8e5 ? 650 : it.node.kind === "cluster" ? 600 : 550} 12px ${C.sans}`;
         ctx.fillStyle = C.text;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";

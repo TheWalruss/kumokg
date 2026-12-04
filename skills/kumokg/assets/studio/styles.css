@@ -454,3 +454,39 @@ details > summary { cursor: pointer; color: var(--accent); }
 .path-hop:hover { border-left-color: var(--accent); }
 .path-hop .quote { line-height: 1.5; margin-top: 2px; }
 @media (max-width: 1100px) { .paths-layout { grid-template-columns: 1fr; height: auto; } .paths-layout .stage { height: 70vh; } }
+
+/* ---------------------------------------------------------------- mystical style (html[data-style="mystic"])
+   A night sky for the graph pages: kumo.js switches it, graph-canvas.js draws the sky, threads and glows from these
+   variables, mystic.js adds the epigraph. A theme can refine any of it under the same selector. */
+:root[data-style="mystic"] {
+  --bg: #0a0b11; --panel: #11121a; --panel-2: #151621; --sunken: #0c0d14; --border: #2a2733; --border-strong: #3d3828;
+  --text: #ece3cf; --text-2: #c9bea6; --muted: #8f8676; --accent: #d4af6a; --accent-weak: #2a2416; --accent-ink: #14100a;
+  --violet: #a996d6; --violet-weak: #1f1b2e; --mark: #4a3c15; --mark-ink: #fff3c4; --label-bg: rgba(7, 8, 13, 0.72);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 22px rgba(0, 0, 0, 0.45);
+  --serif: "Cormorant Garamond", "EB Garamond", Garamond, "Palatino Linotype", Georgia, serif;
+  /* the seven planetary metals: gold, silver, quicksilver, copper, iron, tin, lead, then softer tones */
+  --class-palette: #e8c766, #cfd6e3, #9fb7c9, #d98a5b, #c4564a, #7fa6d9, #9d86c9, #8fbf9a, #e0a3b8, #c9b18a, #6fc2c0, #b9a7e8;
+  --mystic-sky: #07080d; --mystic-thread: #d4af6a; --mystic-thread-neg: #aeb6c4; --mystic-thread-id: #ffe39a;
+  --mystic-glyph-ink: #14100a; --mystic-label-font: var(--serif);
+  color-scheme: dark;
+}
+:root[data-style="mystic"] .stage { background: #07080d; }
+:root[data-style="mystic"] h1, :root[data-style="mystic"] h2, :root[data-style="mystic"] .drawer h3 { font-family: var(--serif); font-weight: 600; letter-spacing: 0.01em; }
+
+.style-toggle { border: 1px solid var(--border); background: var(--panel); color: var(--text-2); border-radius: var(--r);
+  padding: 3px 10px; font: 500 12.5px var(--sans); cursor: pointer; margin-right: 8px; white-space: nowrap; }
+.style-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-family: var(--serif); font-size: 14px; font-style: italic; }
+
+.epigraph { position: absolute; top: 64px; left: 50%; transform: translateX(-50%); max-width: min(520px, 44%); margin: 0;
+  text-align: center; cursor: pointer; opacity: 0; transition: opacity 1.6s ease; z-index: 3; pointer-events: auto; }
+.epigraph.in { opacity: 0.92; }
+.epigraph:hover { opacity: 1; }
+.epigraph blockquote { margin: 0; font: italic 400 17px/1.35 var(--serif); color: #efe2c2; text-shadow: 0 0 14px rgba(0, 0, 0, 0.9); }
+.epigraph figcaption { margin-top: 4px; font: 600 10.5px var(--sans); letter-spacing: 0.16em; text-transform: uppercase; color: #a8976f; }
+.epigraph figcaption::before { content: "— "; }
+@media (max-width: 900px) { .epigraph { display: none; } }
+
+.loading-mystic { display: flex; align-items: center; gap: 10px; color: var(--accent); padding: 6px 0; }
+.ouroboros { width: 30px; height: 30px; animation: ouroboros 2.8s linear infinite; }
+@keyframes ouroboros { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ouroboros { animation: none; } .epigraph { transition: none; } }

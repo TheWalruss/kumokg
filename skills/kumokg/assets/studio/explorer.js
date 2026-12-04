@@ -2,8 +2,9 @@
 // not fit the detail budget into groups; groups open on double-click, on zoom, or by themselves as filters narrow the
 // match. Search + PPR paths, floating timeline, layouts, provenance drawer, health, export.
 import { api, el, $, toast, connectSSE, initTopbar, renderEvidence, triple, colorMap, classColor, fmtPct, PALETTE,
-  popover, closePopover, clientLog, trapErrors, debounce, clsBadge } from "/assets/kumo.js";
+  popover, closePopover, clientLog, trapErrors, debounce, clsBadge, loadingEl } from "/assets/kumo.js";
 import { GraphCanvas } from "/assets/graph-canvas.js";
+import { bindStyle, mountEpigraph } from "/assets/mystic.js";
 
 trapErrors("explorer");
 
@@ -39,6 +40,14 @@ const gc = new GraphCanvas($("#graph"), {
   onSelect: (s) => openDrawer(s), instant: reducedMotion,
   onActivate: (s) => { if (s.kind === "cluster") openGroup(s.id); },
   onViewChange: (v, how) => onZoom(how || {}),
+});
+
+// mystical or plain drawing (kumo.js style switch); the epigraph quotes the graph's own evidence
+bindStyle(gc, () => { gc.setColor(nodeColor, classColor); if (view) renderLegend(); });
+// class chips in an open drawer take the new colours too
+window.addEventListener("kumo-style", () => { if (gc.selected && $("#drawer").classList.contains("open")) openDrawer(gc.selected); });
+const epigraph = mountEpigraph($("#stage"), {
+  onPick: (ep) => { const s = { kind: "edge", id: ep.edge }; gc.select(s); openDrawer(s); },
 });
 
 function nodeColor(n) {
@@ -383,10 +392,11 @@ async function openDrawer(sel) {
   if (!sel) { closeDrawer(); return; }
   const drawer = $("#drawer");
   drawer.classList.add("open");
+  epigraph.hide(true);
   drawer.setAttribute("aria-hidden", "false");
   gc.insetRight = drawer.offsetWidth;  // zooming to a group frames it in the part of the canvas the drawer leaves free
   const body = $("#drawer-body");
-  body.replaceChildren(el("div", { class: "muted" }, "Loading…"));
+  body.replaceChildren(loadingEl());
   try {
     if (sel.kind === "cluster") return await clusterDrawer(sel.id, body);
     if (sel.kind === "link") return await linkDrawer(sel.id, body);
@@ -483,6 +493,7 @@ async function linkDrawer(id, body) {
 
 function closeDrawer() {
   $("#drawer").classList.remove("open");
+  epigraph.hide(false);
   $("#drawer").setAttribute("aria-hidden", "true");
   gc.insetRight = 0;
   gc.select(null);

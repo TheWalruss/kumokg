@@ -91,7 +91,8 @@ $KG studio --workspace <ws> --no-block --port 8765       # live Explorer (SSE re
 $KG serve-mcp --workspace <ws>                           # needs: uv run --extra mcp ...
 ```
 Answer from `context` and cite its `[source p.N]` markers. Corrections always go through `patch`
-with a quote; history is preserved (`valid_to`, `superseded_by`).
+with a quote; history is preserved (`valid_to`, `superseded_by`). Studio styling (`--theme`, the Plain / Mystical
+switch, `mystic.json`, `.kumokg/source-titles.json`) is in reference 04.
 
 ## Export + eval  -> `references/05-export-targets-and-eval.md`
 

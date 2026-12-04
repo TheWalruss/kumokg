@@ -498,3 +498,23 @@ def test_resolve_sequence_when_already_sequenced_merges_evidence(server, reviewe
         assert out["steps"][-1]["evidence_added"] >= 1
     munich_edge = next(e for e in reviewed_ws.load_graph().edges if e.type == "HEADQUARTERED_IN" and e.target_id == "city:munich")
     assert munich_edge.status == "approved" and len(munich_edge.evidence) >= 2
+
+
+def test_epigraph_quotes_evidence_and_source_titles(server, reviewed_ws):
+    ws = reviewed_ws
+    patcher.auto_decide(ws)
+    patcher.commit(ws)
+    with client(server) as c:
+        ep = c.get("/api/epigraph", params={"n": 1, "min": 10, "max": 400}).json()["epigraph"]
+        assert ep and ep["quote"] and ep["edge"] and ep["type"]
+        g = ws.load_graph()
+        e = next(x for x in g.edges if x.id == ep["edge"])
+        assert any(" ".join(ev.verbatim_quote.split()) == ep["quote"] for ev in e.evidence if getattr(ev, "verbatim_quote", None))
+        assert c.get("/api/epigraph", params={"n": 1, "min": 10, "max": 400}).json()["epigraph"] == ep  # stable per n
+        assert c.get("/api/epigraph", params={"names": "no such entity at all"}).json()["epigraph"] is None
+    # .kumokg/source-titles.json names a source by its title instead of its file name
+    m = ws.load_manifest()
+    s = m.sources[0]
+    (ws.p("source-titles.json")).write_text(json.dumps({s.name: "A Titled Edition (1650)"}), encoding="utf-8")
+    assert ws.source_names()[s.doc_id] == "A Titled Edition (1650)"
+    assert all(ws.source_names()[x.doc_id] == x.name for x in m.sources[1:])

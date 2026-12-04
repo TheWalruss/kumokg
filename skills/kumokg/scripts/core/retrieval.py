@@ -86,7 +86,7 @@ class GraphIndex:
         self.nodes: dict[str, Node] = self.graph.node_map()
         self.store = GraphStore(ws.sqlite_path)
         m = ws.load_manifest() if ws.exists() else None
-        self.docs = {s.doc_id: s.name for s in (m.sources if m else [])}
+        self.docs = ws.source_names(m) if m else {}
         self._alias_index: list[tuple[str, str]] | None = None
 
     # seeds -------------------------------------------------------------------------------

@@ -28,7 +28,7 @@ PAGES = {"/gate1": "ontology-review.html", "/gate2": "edge-review.html", "/explo
 MAX_BODY = 8 * 1024 * 1024
 # A theme is a folder with theme.css (linked into every page after styles.css) and the files it refers to, such as
 # fonts. Only these types are served from it.
-THEME_TYPES = {".css", ".woff2", ".woff", ".ttf", ".otf", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".txt"}
+THEME_TYPES = {".css", ".json", ".woff2", ".woff", ".ttf", ".otf", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".txt"}
 
 
 class StudioState:
@@ -363,7 +363,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/adapters": self.api_adapters, "/api/communities": self.api_communities, "/api/history": self.api_history,
                 "/api/client-log": self.api_client_log_get, "/api/view": self.api_view, "/api/cluster": self.api_cluster,
                 "/api/link": self.api_link, "/api/sources": self.api_sources, "/api/table": self.api_table,
-                "/api/suggest": self.api_suggest, "/api/paths": self.api_paths,
+                "/api/suggest": self.api_suggest, "/api/paths": self.api_paths, "/api/epigraph": self.api_epigraph,
             }
             if path in api:
                 return api[path](qs)
@@ -529,7 +529,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "ontology": ont.model_dump(mode="json"), "approved": approved is not None,
                     "source": "approved" if use_approved else "draft", "draft_newer": approved is not None and not use_approved,
                     "approved_fingerprint": approved.fingerprint() if approved else None,
-                    "mapping_preview": mapping_preview(ws, ont), "docs": {s.doc_id: s.name for s in m.sources},
+                    "mapping_preview": mapping_preview(ws, ont), "docs": ws.source_names(m),
                     "audit": {"sources_scanned": audit.get("sources_scanned"), "modality_breakdown": audit.get("modality_breakdown"),
                               "excluded": len(excluded), "needs_ocr_or_vlm": len(audit.get("needs_ocr_or_vlm", [])),
                               "active": active_sources(ws, audit), "excluded_sources": excluded,
@@ -559,7 +559,7 @@ class Handler(BaseHTTPRequestHandler):
             raise FileNotFoundError("no verify-report.json yet: run `kumokg verify`")
         decisions = ws.load_decisions()
         m = ws.load_manifest()
-        docs = {s.doc_id: s.name for s in m.sources}
+        docs = ws.source_names(m)
         by_prop, edges = self._graph_edges_by_proposal(rep["proposals"])
         contradictions = []
         open_refs: set[str] = set()
@@ -598,7 +598,7 @@ class Handler(BaseHTTPRequestHandler):
         if p is None:
             raise KeyError(pid)
         ctx = VerifyContext(ws)
-        docs = {s.doc_id: s.name for s in ws.load_manifest().sources}
+        docs = ws.source_names()
         decisions = ws.load_decisions()
         graph = ws.load_graph()
         nodes = graph.node_map()
@@ -722,6 +722,39 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_suggest(self, qs: dict) -> None:
         self._json({"ok": True, "items": self.state.kb().suggest(qs.get("q", ""), limit=int(qs.get("limit", 12)))})
+
+    def api_epigraph(self, qs: dict) -> None:
+        """A short verbatim quote for the mystical style's epigraph (assets/studio/mystic.js): evidence of an active
+        relation that touches one of `names` ("|"-separated; any entity when empty) or uses one of `predicates`, between
+        `min` and `max` characters long. `n` is a counter: the same n gives the same quote, so the client can rotate."""
+        from core.ir import normalize_name
+
+        gi = self.state.gi()
+        names = {normalize_name(x) for x in (qs.get("names") or "").split("|") if x.strip()}
+        preds = {p for p in (qs.get("predicates") or "").split(",") if p}
+        lo, hi = int(qs.get("min", 60)), int(qs.get("max", 220))
+        nodes = gi.graph.node_map()
+        pool = []
+        for e in gi.graph.edges:
+            if not e.active_at(None) or e.source_id not in nodes or e.target_id not in nodes:
+                continue
+            s, t = nodes[e.source_id], nodes[e.target_id]
+            named = bool(names) and (normalize_name(s.canonical_name) in names or normalize_name(t.canonical_name) in names)
+            if not (named or (preds and e.type in preds) or (not names and not preds)):
+                continue
+            for ev in e.evidence:
+                q = " ".join((getattr(ev, "verbatim_quote", "") or "").split())
+                # verbatim, but not text that reads badly out of context (typed accents, markup, table pipes)
+                if lo <= len(q) <= hi and q[0].isupper() and not any(c in q for c in "`|<>[]{}_*"):
+                    pool.append((e, s, t, ev, q))
+        if not pool:
+            return self._json({"ok": True, "epigraph": None, "pool": 0})
+        pool.sort(key=lambda x: (x[0].id, x[4]))
+        e, s, t, ev, q = pool[(int(qs.get("n", 0)) * 7919) % len(pool)]
+        self._json({"ok": True, "pool": len(pool), "epigraph": {
+            "quote": q, "source_name": gi.docs.get(ev.doc_id, ev.doc_id), "page_no": getattr(ev, "page_no", None),
+            "edge": e.id, "type": e.type, "source": s.id, "source_name_entity": s.canonical_name,
+            "target": t.id, "target_name": t.canonical_name}})
 
     def api_paths(self, qs: dict) -> None:
         """Shortest paths between two entities (by id), with the quote behind every hop."""

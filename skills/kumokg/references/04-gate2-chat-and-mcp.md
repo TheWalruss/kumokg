@@ -130,6 +130,28 @@ properties (`--bg`, `--panel`, `--text`, `--accent`, `--sans`, `--r`, ...) and a
 comma-separated list of colours) replaces the entity-class colours on the canvas. Everything stays same-origin, so
 fonts must be files in the theme folder, not links to a font service.
 
+**Mystical style.** The top-bar button switches the graph pages between "Plain" and "Mystical": a night sky with
+twinkling stars, glowing nodes, curved golden threads with particles flowing source → target, astrolabe rings around
+groups with their names set along the arc, a serif face, an ouroboros while loading, and a comet that runs along the
+chosen path on `/paths`. It shows the same items as Plain: DENIES, LACKS_ATTRIBUTE and SEPARATE_FROM are broken silver
+threads, IDENTIFIED_WITH and SAME_AS bright gold, MENTIONS faint. An epigraph over the Explorer quotes the graph's own
+evidence with its source and page (`/api/epigraph?names=A|B&predicates=AFFIRMS&min=60&max=200&n=<counter>`); clicking
+it opens the relation. The choice is remembered per browser; `?style=mystic|plain` overrides it, `?snapshot` always uses
+Plain, and reduced-motion settings stop the animation. A theme opts in as the default with `:root { --style-default:
+mystic; }`, restyles it under `:root[data-style="mystic"]`, and refines it with an optional `mystic.json`:
+
+```json
+{"classColors": {"CelestialBody": "#d7deea"},
+ "glyphs": {"names": {"Sun": "☉", "Mercury": "☿"}, "classes": {"Practice": "⚗"}},
+ "threads": {"negative": ["DENIES"], "identity": ["IDENTIFIED_WITH"], "faint": ["MENTIONS"]},
+ "epigraph": {"names": ["Emerald Tablet"], "predicates": ["AFFIRMS"], "min": 60, "max": 190, "every": 30}}
+```
+
+Glyphs are drawn on a node when it is large enough on screen; names match case-insensitively.
+
+**Source titles.** An optional `.kumokg/source-titles.json` (`{"<doc_id or file name>": "Title"}`) names sources by
+title instead of file name everywhere the Studio, search and citations name them.
+
 ## MCP server
 
 ```
