@@ -26,11 +26,15 @@ ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets" / "studio"
 PAGES = {"/gate1": "ontology-review.html", "/gate2": "edge-review.html", "/explorer": "explorer.html",
          "/analyzer": "analyzer.html", "/paths": "paths.html"}
 MAX_BODY = 8 * 1024 * 1024
+# A theme is a folder with theme.css (linked into every page after styles.css) and the files it refers to, such as
+# fonts. Only these types are served from it.
+THEME_TYPES = {".css", ".woff2", ".woff", ".ttf", ".otf", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".txt"}
 
 
 class StudioState:
-    def __init__(self, ws: Workspace, gate: str | None = None, blocking: bool = False):
+    def __init__(self, ws: Workspace, gate: str | None = None, blocking: bool = False, theme: Path | None = None):
         self.ws = ws
+        self.theme = theme.resolve() if theme else None
         self.gate = gate
         self.blocking = blocking
         self.token = secrets.token_hex(16)
@@ -347,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(PAGES[path])
             if path.startswith("/assets/"):
                 return self._static(unquote(path[len("/assets/"):]))
+            if path.startswith("/theme/"):
+                return self._theme(unquote(path[len("/theme/"):]))
             if path.startswith("/media/"):
                 return self._media(unquote(path[len("/media/"):]))
             if path == "/api/events":
@@ -432,9 +438,26 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "text/javascript"
         if ctype.startswith("text/") or ctype in ("application/javascript",):
             ctype += "; charset=utf-8"
-        self._send(200, target.read_bytes(), ctype, {
+        body = target.read_bytes()
+        if target.suffix == ".html" and self.state.theme and (self.state.theme / "theme.css").is_file():
+            body = body.replace(b"</head>", b'  <link rel="stylesheet" href="/theme/theme.css">\n</head>', 1)
+        self._send(200, body, ctype, {
             "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
                                        "script-src 'self'; connect-src 'self'; frame-ancestors 'none'"})
+
+    def _theme(self, name: str) -> None:
+        root = self.state.theme
+        if not root:
+            return self._error(404, "no theme")
+        target = (root / name).resolve()
+        if not target.is_relative_to(root) or not target.is_file() or target.suffix.lower() not in THEME_TYPES:
+            return self._error(404, "theme file not found")
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if target.suffix.lower() == ".woff2":
+            ctype = "font/woff2"
+        if ctype.startswith("text/"):
+            ctype += "; charset=utf-8"
+        self._send(200, target.read_bytes(), ctype, {"Cache-Control": "max-age=3600"})
 
     def _media(self, name: str) -> None:
         media = self.state.ws.media_dir.resolve()
@@ -823,9 +846,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class StudioServer:
-    def __init__(self, ws: Workspace, port: int = 0, gate: str | None = None, blocking: bool = False, watch: bool = True):
+    def __init__(self, ws: Workspace, port: int = 0, gate: str | None = None, blocking: bool = False, watch: bool = True,
+                 theme: Path | None = None):
         ws.require()
-        self.state = StudioState(ws, gate=gate, blocking=blocking)
+        self.state = StudioState(ws, gate=gate, blocking=blocking, theme=theme)
         handler = type("BoundHandler", (Handler,), {"state": self.state})
         self.httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
         self.httpd.daemon_threads = True
@@ -890,10 +914,11 @@ class StudioServer:
 
 
 def run_studio(ws: Workspace, port: int = 8765, gate: str | None = None, blocking: bool = False,
-               open_browser: bool = False, timeout: float | None = None) -> dict[str, Any]:
-    server = StudioServer(ws, port=port, gate=gate, blocking=blocking).start()
+               open_browser: bool = False, timeout: float | None = None, theme: Path | None = None) -> dict[str, Any]:
+    server = StudioServer(ws, port=port, gate=gate, blocking=blocking, theme=theme).start()
     page = {"gate1": "/gate1", "gate2": "/gate2"}.get(gate or "", "/explorer")
     print(json.dumps({"ok": True, "studio": server.url, "open": server.url + page, "gate": gate, "blocking": blocking,
+                      "theme": str(server.state.theme) if server.state.theme else None,
                       "pages": {k: server.url + k for k in PAGES}}), flush=True)
     if open_browser:
         import webbrowser

@@ -57,8 +57,11 @@ export function debounce(fn, ms = 200) {
 }
 
 // ------------------------------------------------------------------------------------------ class palette
-export const PALETTE = ["#4c7be0", "#2f9e6e", "#d0574d", "#c2902a", "#8a63d2", "#1f9bb0", "#c45391", "#6f7d8f",
-  "#7f9a2a", "#d07a2c", "#4f93c9", "#9b6a4a"];
+// A theme can replace it with a comma-separated --class-palette custom property.
+const themePalette = (getComputedStyle(document.documentElement).getPropertyValue("--class-palette") || "")
+  .split(",").map((c) => c.trim()).filter(Boolean);
+export const PALETTE = themePalette.length >= 4 ? themePalette : ["#4c7be0", "#2f9e6e", "#d0574d", "#c2902a", "#8a63d2",
+  "#1f9bb0", "#c45391", "#6f7d8f", "#7f9a2a", "#d07a2c", "#4f93c9", "#9b6a4a"];
 const classColors = new Map();
 
 export function setClasses(names) {

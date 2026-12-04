@@ -300,3 +300,30 @@ def test_paths_endpoints(committed_server):
         r = c.get("/api/paths", params={"from": a, "to": b, "catalogue": "1"}).json()
         assert r["ok"] and r["shortest"] == 1 and r["paths"][0]["hops"][0]["id"]
         assert c.get("/api/paths", params={"from": a, "to": "missing"}).status_code == 400
+
+
+def test_theme_folder_is_linked_and_served_safely(tmp_path, synthetic_ws):
+    theme = tmp_path / "theme"
+    (theme / "fonts").mkdir(parents=True)
+    (theme / "theme.css").write_text(":root { --class-palette: #111, #222, #333, #444; }", encoding="utf-8")
+    (theme / "fonts" / "a.woff2").write_bytes(b"wOF2")
+    (theme / "secret.py").write_text("x = 1", encoding="utf-8")
+    (tmp_path / "outside.css").write_text("body{}", encoding="utf-8")
+    srv = StudioServer(synthetic_ws, port=0, watch=False, theme=theme).start()
+    try:
+        page = httpx.get(srv.url + "/explorer")
+        assert page.status_code == 200 and '<link rel="stylesheet" href="/theme/theme.css">' in page.text
+        css = httpx.get(srv.url + "/theme/theme.css")
+        assert css.status_code == 200 and css.headers["content-type"].startswith("text/css")
+        font = httpx.get(srv.url + "/theme/fonts/a.woff2")
+        assert font.status_code == 200 and font.headers["content-type"] == "font/woff2"
+        assert httpx.get(srv.url + "/theme/secret.py").status_code == 404
+        assert httpx.get(srv.url + "/theme/%2e%2e/outside.css").status_code == 404
+    finally:
+        srv.stop()
+    plain = StudioServer(synthetic_ws, port=0, watch=False).start()
+    try:
+        assert "/theme/theme.css" not in httpx.get(plain.url + "/explorer").text
+        assert httpx.get(plain.url + "/theme/theme.css").status_code == 404
+    finally:
+        plain.stop()

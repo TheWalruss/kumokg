@@ -323,14 +323,20 @@ def studio(workspace: str = WS_OPT, port: int = typer.Option(8765, help="0 = eph
            blocking: bool = typer.Option(False, "--blocking/--no-block",
                                          help="--blocking exits after the gate is approved/committed; --no-block serves until Ctrl+C"),
            open_browser: bool = typer.Option(False, "--open", help="open the page in the default browser"),
-           timeout: Optional[float] = typer.Option(None, help="give up waiting after N seconds")) -> None:
+           timeout: Optional[float] = typer.Option(None, help="give up waiting after N seconds"),
+           theme: Optional[str] = typer.Option(None, envvar="KUMOKG_STUDIO_THEME",
+                                               help="folder with a theme.css (and its fonts) to restyle every page")) -> None:
     """Local Studio: Gate 1 ontology review, Gate 2 edge review, live Explorer + export (127.0.0.1 only)."""
     from studio.server import run_studio
 
     if gate not in (None, "gate1", "gate2"):
         fail("gate must be gate1 or gate2")
+    theme_dir = Path(theme).expanduser() if theme else None
+    if theme_dir and not (theme_dir / "theme.css").is_file():
+        fail(f"theme folder has no theme.css: {theme_dir}")
     ws = _ws(workspace)
-    result = run_studio(ws, port=port, gate=gate, blocking=blocking, open_browser=open_browser, timeout=timeout)
+    result = run_studio(ws, port=port, gate=gate, blocking=blocking, open_browser=open_browser, timeout=timeout,
+                        theme=theme_dir)
     emit({"ok": bool(result.get("ok", True)), "result": result, "status_after": ws.load_manifest().gates})
 
 

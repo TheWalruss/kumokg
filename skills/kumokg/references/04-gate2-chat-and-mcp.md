@@ -80,6 +80,12 @@ unless "follow direction" is set; entities known only from tables (pages, catalo
 stones unless "via pages & catalogue" is set, and the Explorer filters apply. When no path exists the answer says
 whether the filters, the hop limit or a disconnected graph is the reason. Deep link: `/paths?from=<id>&to=<id>`.
 
+`--theme <dir>` (or `KUMOKG_STUDIO_THEME`) restyles every page: the folder's `theme.css` is linked after the built-in
+stylesheet and its other files (fonts, images) are served from `/theme/`, so a theme can override the CSS custom
+properties (`--bg`, `--panel`, `--text`, `--accent`, `--sans`, `--r`, ...) and any rule. `--class-palette` (a
+comma-separated list of colours) replaces the entity-class colours on the canvas. Everything stays same-origin, so
+fonts must be files in the theme folder, not links to a font service.
+
 ## MCP server
 
 ```
