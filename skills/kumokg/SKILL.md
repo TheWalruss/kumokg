@@ -59,11 +59,14 @@ $KG compile-structured --workspace <ws>                   # zero-token tables/JS
 ## 4. Extraction + verification  -> `references/03-extraction-vlm-and-verify.md`
 
 - Harness: `$KG media-prep`, `$KG export-batches`, answer each batch file exactly as its
-  `instructions` say, then `$KG import-candidates <out.jsonl>`. Repeat until no batches remain.
+  `instructions` say, run its `check_command` (`$KG check-answers <out.jsonl>`) and fix every error it reports, then
+  `$KG import-candidates <out.jsonl>`. Repeat until no batches remain.
 - BYOK: `$KG extract --extractor byok --kind all`. Offline baseline: `--extractor heuristic`.
 - Then `$KG verify --workspace <ws>` (grounding, ontology, entity resolution, contradictions).
 - After a commit, `$KG link-candidates` finds entities whose names overlap but are unrelated ("Gender" /
-  "Principle of Gender") and writes task files in `.kumokg/links/`; answer, import and verify them the same way.
+  "Principle of Gender") and writes task files in `.kumokg/links/`; answer, check, import and verify them the same way.
+- After a rebuild, `$KG diff --workspace <ws> --against <copy>` says what changed: nodes merged or lost, edges per
+  predicate, and claims that left the graph for review.
 
 ## 5. Gate 2 + commit  -> `references/04-gate2-chat-and-mcp.md`
 

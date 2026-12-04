@@ -32,7 +32,8 @@ from .attest import STOP, TextIndex, fold
 from .ir import Workspace, read_json, utcnow_iso, write_json
 from .kbindex import STRUCTURED_KINDS
 from .ir import Ontology
-from .worker_pool import CLAIM_JSON_SCHEMA
+from .inline_notes import InlineNotes
+from .worker_pool import CLAIM_JSON_SCHEMA, check_command
 
 LINK_INSTRUCTIONS = """You are linking related entities in a KumoKG knowledge graph.
 Each item in `items` is a pair of entities, `a` and `b`, whose names overlap (every word of `a` occurs in `b`) but
@@ -47,8 +48,9 @@ For each pair:
 3. Name overlap is not evidence. If no passage states a relation, emit nothing for the pair. Never add a relation
    from general knowledge, and never turn a negated statement into a positive one.
 4. If `project_brief` is present, its rules apply as well.
-Write one JSON claim per line to `output_file` (an empty file is a valid answer: every pair was read, none is linked),
-then run: kumokg import-candidates --workspace <ws> --extractor link <output_file>
+Write one JSON claim per line to `output_file` (an empty file is a valid answer: every pair was read, none is linked).
+If you can run commands, run `check_command`, fix every error it reports and run it again until it reports none.
+Then run: kumokg import-candidates --workspace <ws> --extractor link <output_file>
 """
 
 
@@ -198,6 +200,8 @@ def find_pairs(ws: Workspace, classes: Iterable[str] | None = None, max_hops: in
         return [nodes[x].canonical_name if i % 2 == 0 else x for i, x in enumerate(seq)]
 
     chunks = ws.load_chunks()
+    notes = InlineNotes.for_workspace(ws)
+    clean: dict[str, str] = {}
     idx_cache: dict[str, TextIndex] = {}
     rows = []
     for a, b in pairs.values():
@@ -207,10 +211,11 @@ def find_pairs(ws: Workspace, classes: Iterable[str] | None = None, max_hops: in
             ch = chunks.get(cid)
             if ch is None:
                 continue
-            ix = idx_cache.get(cid) or idx_cache.setdefault(cid, TextIndex(ch.text))
+            text = clean.get(cid) or clean.setdefault(cid, notes.strip(ch.text))  # a name in a note is no mention
+            ix = idx_cache.get(cid) or idx_cache.setdefault(cid, TextIndex(text))
             if not ix.has(nb.canonical_name):
                 continue
-            rest = fold(ch.text).replace(fold(re.sub(r"\s*\([^)]*\)\s*$", "", nb.canonical_name)), " ")
+            rest = fold(text).replace(fold(re.sub(r"\s*\([^)]*\)\s*$", "", nb.canonical_name)), " ")
             if TextIndex(rest).has(na.canonical_name):
                 passages.append(cid)
         ab, ba = dist.get(a, {}).get(b), dist.get(b, {}).get(a)
@@ -263,6 +268,7 @@ def link_candidates(ws: Workspace, classes: Iterable[str] | None = None, per_bat
     if max_pairs:
         todo = todo[:max_pairs]
     chunks = ws.load_chunks()
+    notes = InlineNotes.for_workspace(ws)
     project_brief = Path(brief).read_text(encoding="utf-8") if brief else None
     start = 1 + max([int(f.stem.split("-")[1]) for f in d.glob("link-[0-9]*.json")] or [0])
     files = []
@@ -272,11 +278,11 @@ def link_candidates(ws: Workspace, classes: Iterable[str] | None = None, per_bat
         items = [{"a": {"id": r["a"], "name": r["a_name"], "label": r["a_label"]},
                   "b": {"id": r["b"], "name": r["b_name"], "label": r["b_label"]},
                   "path_a_to_b": r["path_a_to_b"], "path_b_to_a": r["path_b_to_a"],
-                  "passages": [{"chunk_id": c, "doc_id": chunks[c].doc_id, "text": chunks[c].text}
+                  "passages": [{"chunk_id": c, "doc_id": chunks[c].doc_id, "text": notes.strip(chunks[c].text)}
                                for c in r["passages"][:passages]]}
                  for r in todo[i:i + per_batch]]
         task = {"batch_id": bid, "kind": "link", "instructions": LINK_INSTRUCTIONS, "output_file": str(out_file),
-                "ontology": link_ontology(ont), "output_schema": CLAIM_JSON_SCHEMA, "created_at": utcnow_iso(),
+                "check_command": check_command(ws, out_file), "ontology": link_ontology(ont), "output_schema": CLAIM_JSON_SCHEMA, "created_at": utcnow_iso(),
                 "items": items}
         if project_brief:
             task["project_brief"] = project_brief

@@ -28,6 +28,7 @@ from .ir import (
     append_jsonl, iter_jsonl, normalize_name, read_json, sha256_file, to_predicate, upsert_candidates, utcnow_iso,
     write_json,
 )
+from .inline_notes import InlineNotes
 from .modality_router import cell_source, load_notebook
 
 TEXT_MODALITIES = {"text", "notebook", "table_prose", "json_prose", "web", "ocr"}
@@ -123,7 +124,8 @@ Hard rules:
 4. Never repeat anything listed in `calibration.negative_examples`; apply `calibration.predicate_corrections`.
 5. `confidence` in [0,1] reflects how explicitly the quote states the claim.
 Write one JSON object per line ({"chunk_id": ..., "kind": "edge", ...}) to `output_file`, or a single
-{"claims": [...]} object. Then run: kumokg import-candidates --workspace <ws> <output_file>
+{"claims": [...]} object. If you can run commands, run `check_command`, fix every error it reports and run it again
+until it reports none. Then run: kumokg import-candidates --workspace <ws> <output_file>
 """
 
 IMAGE_INSTRUCTIONS = """You are a visual knowledge-graph extractor working for KumoKG.
@@ -189,6 +191,7 @@ class SourceIndex:
         self.manifest = ws.load_manifest()
         self._vlm: dict[str, dict] | None = None
         self._nb_cache: dict[str, dict] = {}
+        self.notes = InlineNotes.for_workspace(ws)
 
     def vlm_items(self) -> dict[str, dict]:
         if self._vlm is None:
@@ -212,7 +215,7 @@ class SourceIndex:
         for ch in self.chunks.values():
             if doc_id and ch.doc_id != doc_id:
                 continue
-            if find_span(ch.text, quote):
+            if find_span(ch.text, quote) or self.notes.find_span(ch.text, quote, find_span):
                 return ch
         return None
 
@@ -221,7 +224,15 @@ def make_text_evidence(idx: SourceIndex, chunk: Chunk, quote: str) -> Any:
     """Typed evidence for a quote taken from ``chunk`` (Text, Notebook or Web evidence by modality)."""
     span = find_span(chunk.text, quote)
     q = quote.strip()
-    if span:
+    notes = idx.notes
+    if notes and (span is None or notes.overlaps(chunk.text, *span)):
+        # a quote from the text as the task showed it, without inline notes (core/inline_notes.py): its span in the
+        # raw chunk covers the skipped note, and the quote keeps the source's words only
+        skipped = notes.find_span(chunk.text, quote, find_span)
+        if skipped:
+            span = skipped
+            q = notes.strip_range(chunk.text, *span).strip()
+    elif span:
         q = chunk.text[span[0]:span[1]]
     if chunk.modality == "notebook":
         cell_index = int(chunk.meta.get("cell_index", 0))
@@ -334,6 +345,7 @@ def export_batches(ws: Workspace, chunks_per_batch: int = 6, images_per_batch: i
     index: list[dict[str, Any]] = []
     common = {"ontology": compact_ontology(ont), "calibration": compact_calibration(cal),
               "output_schema": CLAIM_JSON_SCHEMA, "created_at": utcnow_iso()}
+    notes = InlineNotes.for_workspace(ws)
     n = 0
     if kind in ("all", "text"):
         pending = [c for c in ws.load_chunks().values() if c.modality in TEXT_MODALITIES and c.sha256 not in done]
@@ -343,9 +355,10 @@ def export_batches(ws: Workspace, chunks_per_batch: int = 6, images_per_batch: i
             bid = f"batch-{n:04d}"
             out_file = ws.batches_dir / f"{bid}.out.jsonl"
             payload = {"batch_id": bid, "kind": "text", "instructions": TEXT_INSTRUCTIONS, "output_file": str(out_file),
-                       **common,
+                       "check_command": check_command(ws, out_file), **common,
                        "items": [{"chunk_id": c.chunk_id, "chunk_sha256": c.sha256, "doc_id": c.doc_id,
-                                  "page_no": c.page_no, "modality": c.modality, "text": c.text} for c in group]}
+                                  "page_no": c.page_no, "modality": c.modality, "text": notes.strip(c.text)}
+                                 for c in group]}
             write_json(ws.batches_dir / f"{bid}.json", payload)
             index.append({"batch_id": bid, "kind": "text", "file": str(ws.batches_dir / f"{bid}.json"),
                           "output_file": str(out_file), "items": len(group),
@@ -704,6 +717,11 @@ def load_byok_config(ws: Workspace, overrides: dict[str, str] | None = None) -> 
         missing.append("api_key")
     cfg["missing"] = missing
     return cfg
+
+
+def check_command(ws: Workspace, out_file: Path) -> str:
+    """The command an agent runs to check its answer file before import (core/answers.py)."""
+    return f'kumokg check-answers --workspace "{ws.root}" "{out_file}"'
 
 
 def _text_messages(ont_c: dict, cal_c: dict, chunk: Chunk) -> list[dict[str, Any]]:

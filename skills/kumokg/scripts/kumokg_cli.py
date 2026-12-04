@@ -244,6 +244,28 @@ def import_candidates_cmd(files: List[Path] = typer.Argument(..., help="JSONL cl
     emit({"ok": True, **import_candidates(_ws(workspace), [str(f) for f in files], extractor=extractor)})
 
 
+@app.command("check-answers")
+def check_answers_cmd(files: List[Path] = typer.Argument(..., help="answer files (JSONL claims) to check"),
+                      workspace: str = WS_OPT) -> None:
+    """Check agent answer files before import: quotes, chunk ids, pairs, grammar, names. Changes nothing."""
+    from core.answers import check_answers
+
+    res = check_answers(_ws(workspace), [str(f) for f in files])
+    emit(res)
+    if not res["ok"]:
+        raise typer.Exit(1)
+
+
+@app.command("diff")
+def diff_cmd(workspace: str = WS_OPT,
+             against: str = typer.Option(..., "--against", help="the other workspace (for example a backup copy)"),
+             examples: int = typer.Option(10, help="examples per list")) -> None:
+    """What changed between two builds: nodes merged/added/removed, edges per predicate, claims into/out of review."""
+    from core.graphdiff import diff_workspaces
+
+    emit({"ok": True, **diff_workspaces(_ws(workspace), _ws(against), examples)})
+
+
 @app.command("link-candidates")
 def link_candidates_cmd(workspace: str = WS_OPT,
                         classes: Optional[str] = typer.Option(None, help="comma-separated classes to consider (default: all)"),

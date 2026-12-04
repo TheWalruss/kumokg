@@ -29,9 +29,26 @@ Extraction prompt you follow for every text chunk:
 > Use canonical names from `ontology.aliases`. Skip anything in `calibration.negative_examples`. Emit nothing rather than
 > guessing.
 
+Before importing, run the batch's `check_command`: `$KG check-answers --workspace <ws> <output_file>`. It changes
+nothing and lists, per claim line, the **errors** that would lose the claim (invalid JSON or claim, unknown chunk or one
+outside the batch, a quote not in the chunk or taken from an inline note, and in a link task a subject/object that is
+not one of its pairs) and the **warnings** that send it to Gate 2 review (loose quote, class or edge outside the
+ontology, a new name not found in the chunk, confidence below the auto-approve threshold). Fix every error and run it
+again; it exits 1 while errors remain.
+
 Then `$KG import-candidates --workspace <ws> <output_file>` (repeatable; duplicates ignored; the batch's chunks are
 marked processed by `chunk_sha256`). `chunk_id: "auto"` locates the chunk from the quote. Re-run `export-batches` until
 it reports 0 batches.
+
+### Inline notes (editors' notes inside the text)
+
+Some sources carry text that is not the source speaking, inside a sentence: a translator's glossary note, an editor's
+gloss. A claim must not rest on it. The project lists the notes' literal text in `.kumokg/inline-notes.json`
+(`{"notes": ["|In alchemy, this refers to ...", ...]}`; any run of whitespace matches). Then batch and link task files
+show each chunk without its notes, `import-candidates` maps a quote from that text back to the raw chunk (the span
+covers the skipped note), the verifier accepts a quote that skips a note and rejects one that quotes a note, and names
+found only in a note do not count as attested. The chunk text itself is never changed, so evidence hashes stay
+valid.
 
 ## Tier 2: BYOK pool
 
@@ -94,3 +111,11 @@ and buckets: `conflict`, `review` (soft grounding, low confidence, schema extens
 
 Read only the compact summary the command prints. If `quarantine` is large, your quotes are not verbatim: fix the
 prompt, not the verifier.
+
+### What a rebuild changed (`$KG diff --workspace <ws> --against <other ws>`)
+
+Copy the workspace before a rebuild (or a merge, rename or ontology change), then compare. Names, not ids, are
+compared: a removed node whose name lives on in another node (another class, or an alias) is reported as merged, and
+its edges that exist on the merged node as moved. Edges added and removed are counted per predicate, and review claims
+are compared too: `entered_from_graph` lists claims that were in the graph and now wait in review, with the reasons
+(the usual side effect of moving an entity to another class whose grammar does not allow its old edges).

@@ -24,6 +24,7 @@ from .ir import (
     normalize_name, normalize_text, read_json, sha256_file, sha256_text, stable_json, utcnow_iso, write_json,
 )
 from .attest import attested
+from .inline_notes import InlineNotes
 from .modality_router import (
     cell_source, extract_pages, load_notebook, load_semistructured, parse_markdown_note, read_table, resolve_pointer,
     split_text,
@@ -85,6 +86,14 @@ class VerifyContext:
         self._nb: dict[str, dict] = {}
         self._web: dict[str, str] = {}
         self._sha: dict[str, str] = {}
+        self.notes = InlineNotes.for_workspace(ws)
+        self._clean: dict[str, str] = {}
+
+    def clean_text(self, ch: Any) -> str:
+        """A chunk's text without its inline notes (core/inline_notes.py): what the source itself says."""
+        if ch.chunk_id not in self._clean:
+            self._clean[ch.chunk_id] = self.notes.strip(ch.text)
+        return self._clean[ch.chunk_id]
 
     def source(self, doc_id: str):
         return self.manifest.source_by_id(doc_id) if self.manifest else None
@@ -136,6 +145,9 @@ class VerifyContext:
         return cand
 
 
+NOTE_QUOTED = "quote includes text from an inline note (an editor's note, not the source)"
+
+
 def _check(status: str, detail: str, **extra: Any) -> dict[str, Any]:
     return {"status": status, "detail": detail, **extra}
 
@@ -167,11 +179,23 @@ def verify_evidence(ev: Any, ctx: VerifyContext) -> dict[str, Any]:
             q = normalize_text(ev.verbatim_quote)
             if len(q) < 3:
                 return _check("rejected", "empty or trivial quote")
+            notes = ctx.notes
             if ev.char_start is not None and ev.char_end is not None:
                 rs, re_ = ev.char_start - ch.char_start, ev.char_end - ch.char_start
-                if 0 <= rs < re_ <= len(ch.text) and normalize_text(ch.text[rs:re_]) == q:
-                    return _check("verified", "exact span match")
-            res = _text_ground(ch.text, ev.verbatim_quote)
+                if 0 <= rs < re_ <= len(ch.text):
+                    if notes and notes.overlaps(ch.text, rs, re_):
+                        if normalize_text(notes.strip_range(ch.text, rs, re_)) == q:
+                            return _check("verified", "exact span match (inline note skipped)")
+                        if normalize_text(ch.text[rs:re_]) == q:
+                            return _check("rejected", NOTE_QUOTED)
+                    elif normalize_text(ch.text[rs:re_]) == q:
+                        return _check("verified", "exact span match")
+            if notes:
+                res = _text_ground(ctx.clean_text(ch), ev.verbatim_quote)
+                if res["status"] == "rejected" and _text_ground(ch.text, ev.verbatim_quote)["status"] != "rejected":
+                    return _check("rejected", NOTE_QUOTED)
+            else:
+                res = _text_ground(ch.text, ev.verbatim_quote)
             if res["status"] == "verified" and ev.char_start is not None:
                 res["detail"] = "normalised substring match (offsets corrected)"
             return res
@@ -697,7 +721,7 @@ def verify(ws: Workspace, threshold: float | None = None) -> dict[str, Any]:
     in_conflict = {v["ref"] for c in contradictions for v in c["values"]}
     unattested: dict[str, str] = {}
     for nid, m in mentions.items():
-        texts = [ctx.chunks[cid].text for cid in m["chunks"] if cid in ctx.chunks]
+        texts = [ctx.clean_text(ctx.chunks[cid]) for cid in m["chunks"] if cid in ctx.chunks]
         if texts and not attested(sorted(m["names"]), texts):
             unattested[nid] = m["name"]
     # buckets --------------------------------------------------------------------------------
