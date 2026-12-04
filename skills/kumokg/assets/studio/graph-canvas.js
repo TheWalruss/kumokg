@@ -1,5 +1,6 @@
 // KumoKG Explorer renderer: zero-dependency Canvas 2D graph engine.
-// Curved quadratic edges with end arrowheads, collision-free pill labels, label-aware force physics,
+// Curved quadratic edges with end arrowheads, collision-free pill labels, label-aware force physics (grid-bucketed),
+// cluster super-nodes with class-composition rings, aggregated links, viewport culling and a label budget,
 // ego-graph focus, Force / Radial / Clusters layouts with animated transitions, HiDPI, pan / zoom / drag.
 // The geometry helpers are pure and exported so they can be unit-tested without a browser.
 
@@ -157,16 +158,22 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+// Items are entities ({kind: "node"}) or folded groups of entities ({kind: "cluster", size, labels, path}); edges are
+// relations or aggregated links between groups ({kind: "link", count, types}). The server decides what is visible
+// (see /api/view), so the canvas only ever holds a budgeted number of items.
 export class GraphCanvas {
-  constructor(canvas, { onSelect, onHover, instant = false } = {}) {
+  constructor(canvas, { onSelect, onHover, onActivate, onViewChange, instant = false } = {}) {
     this.canvas = canvas;
     this.instant = instant;  // reduced motion: layout changes apply without tweening
     this.ctx = canvas.getContext("2d");
     this.onSelect = onSelect || (() => {});
     this.onHover = onHover || (() => {});
+    this.onActivate = onActivate || (() => {});      // double-click on an item (expand a cluster)
+    this.onViewChange = onViewChange || (() => {});  // pan / zoom finished
     this.nodes = [];
     this.edges = [];
     this.byId = new Map();
+    this.edgeById = new Map();
     this.adj = new Map();
     this.view = { k: 1, x: 0, y: 0 };
     this.alpha = 0;
@@ -177,8 +184,10 @@ export class GraphCanvas {
     this.highlight = { nodes: new Set(), edges: new Set(), path: new Set() };
     this.edgeLabels = false;
     this.egoLabelMax = 12;  // a focused hub with more incident edges lists predicates in the drawer, not on the canvas
+    this.labelBudget = 450; // most label candidates considered per frame
     this.drag = null;
     this.colorOf = () => "#6f7d8f";
+    this.labelColor = () => "#6f7d8f";
     this.visible = () => true;
     this.running = false;
     this.placed = [];
@@ -205,6 +214,18 @@ export class GraphCanvas {
     this.draw();
   }
 
+  static radius(d) {
+    if (d.kind === "cluster") return Math.min(64, 11 + Math.sqrt(d.size || 1) * 2.6);
+    return 5 + Math.sqrt(d.degree || 0) * 2.3;
+  }
+
+  static display(d) {
+    const name = d.name || d.id;
+    if (d.kind !== "cluster") return name;
+    const short = name.length > 42 ? name.slice(0, 40) + "…" : name;
+    return `${short}  (${d.size})`;
+  }
+
   setData(nodes, edges) {
     const old = this.byId;
     const ctx = this.ctx;
@@ -212,20 +233,45 @@ export class GraphCanvas {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.font = `550 12px ${cssVar("--sans", "sans-serif")}`;
     this.byId = new Map();
+    // New items appear where the group they came out of (or the members they fold) used to be.
+    const centroids = new Map();
+    for (const d of nodes) {
+      if (d.kind !== "cluster" || old.has(d.id)) continue;
+      let x = 0, y = 0, n = 0;
+      for (const o of old.values()) if ((o.path || []).includes(d.id)) { x += o.x; y += o.y; n++; }
+      if (n) centroids.set(d.id, { x: x / n, y: y / n });
+    }
+    const spawned = new Map();
     const n = nodes.length || 1;
     this.nodes = nodes.map((d, i) => {
       const prev = old.get(d.id);
-      const a = (i / n) * Math.PI * 2 * 7.3;
-      const rad = 40 + 12 * Math.sqrt(i);
-      const node = { ...d, x: prev ? prev.x : Math.cos(a) * rad, y: prev ? prev.y : Math.sin(a) * rad, vx: 0, vy: 0, fixed: prev ? prev.fixed : false };
-      node.r = 5 + Math.sqrt(d.degree || 0) * 2.3;
-      node.tw = ctx.measureText(d.name).width;
+      let x, y;
+      if (prev) { x = prev.x; y = prev.y; } else {
+        let anchor = centroids.get(d.id) || null;
+        if (!anchor) for (const a of [...(d.path || [])].reverse()) if (old.has(a)) { anchor = old.get(a); break; }
+        if (anchor) {
+          const key = `${anchor.x},${anchor.y}`;
+          const k = (spawned.get(key) || 0) + 1;
+          spawned.set(key, k);
+          const r = 18 * Math.sqrt(k);
+          x = anchor.x + Math.cos(k * GOLDEN) * r; y = anchor.y + Math.sin(k * GOLDEN) * r;
+        } else {
+          const a = (i / n) * Math.PI * 2 * 7.3;
+          const rad = 40 + 12 * Math.sqrt(i);
+          x = Math.cos(a) * rad; y = Math.sin(a) * rad;
+        }
+      }
+      const node = { ...d, kind: d.kind || "node", x, y, vx: 0, vy: 0, fixed: prev ? prev.fixed : false, fresh: !prev };
+      node.r = GraphCanvas.radius(node);
+      node.label = GraphCanvas.display(node);
+      node.tw = ctx.measureText(node.label).width;
       this.byId.set(d.id, node);
       return node;
     });
     ctx.restore();
     this.edges = edges.filter(e => this.byId.has(e.source) && this.byId.has(e.target))
-      .map(e => ({ ...e, s: this.byId.get(e.source), t: this.byId.get(e.target) }));
+      .map(e => ({ ...e, kind: e.kind || "edge", s: this.byId.get(e.source), t: this.byId.get(e.target) }));
+    this.edgeById = new Map(this.edges.map(e => [e.id, e]));
     this.adj = new Map(this.nodes.map(nd => [nd.id, new Set()]));
     for (const e of this.edges) { this.adj.get(e.source).add(e.target); this.adj.get(e.target).add(e.source); }
     const pairs = new Map();
@@ -241,32 +287,37 @@ export class GraphCanvas {
         e.reversed = e.source > e.target;
       });
     }
-    if (this.selected && !this.byId.has(this.selected.id) && !this.edges.find(e => e.id === this.selected.id)) this.selected = null;
-    if (!old.size) {
+    if (this.selected && !this.byId.has(this.selected.id) && !this.edgeById.has(this.selected.id)) this.selected = null;
+    const kept = this.nodes.filter(nd => !nd.fresh).length;
+    if (!old.size || kept === 0) {
+      // cold start: settle off-screen with a tick budget that shrinks as the item count grows
       this.alpha = 1;
-      for (let i = 0; i < 450 && this.alpha > 0.02; i++) this._tick();
+      const ticks = Math.max(40, Math.min(450, Math.round(90000 / Math.max(1, this.nodes.length))));
+      for (let i = 0; i < ticks && this.alpha > 0.02; i++) this._tick();
       this.fit();
       this.reheat(0.04);
     } else if (this.layout !== "force") {
-      this.setLayout(this.layout, { animate: false });
+      this.setLayout(this.layout, { animate: !this.instant });
     } else {
-      this.reheat(0.5);
+      this.reheat(0.45);
     }
   }
 
-  setColor(fn) { this.colorOf = fn; this.draw(); }
+  setColor(fn, labelFn) { this.colorOf = fn; if (labelFn) this.labelColor = labelFn; this.draw(); }
   setVisible(fn) { this.visible = fn; if (this.layout === "force") this.reheat(0.3); else this.draw(); }
   setHighlight(h) { this.highlight = { nodes: new Set(h.nodes || []), edges: new Set(h.edges || []), path: new Set(h.path || []) }; this.draw(); }
   setEdgeLabels(on) { this.edgeLabels = !!on; this.draw(); }
   select(item) { this.selected = item; this.draw(); }
 
-  focus(id) {
+  focus(id, zoom = null) {
     const n = this.byId.get(id);
     if (!n) return;
+    if (zoom) this.view.k = zoom;
     this.view.x = this.w / 2 - n.x * this.view.k;
     this.view.y = this.h / 2 - n.y * this.view.k;
-    this.selected = { kind: "node", id };
+    this.selected = { kind: n.kind === "cluster" ? "cluster" : "node", id };
     this.draw();
+    this.onViewChange(this.view);
   }
 
   // ------------------------------------------------------------------ layouts
@@ -279,7 +330,7 @@ export class GraphCanvas {
       this.reheat(0.6);
       return;
     }
-    const center = this.selected && this.selected.kind === "node" ? this.selected.id : null;
+    const center = this.selected && this.selected.kind !== "edge" ? this.selected.id : null;
     const visEdges = this.edges.filter(e => this.visible(e.s) && this.visible(e.t));
     this.targets = mode === "radial" ? radialLayout(vis, visEdges, center) : clusterLayout(vis);
     if (!animate || this.instant) {
@@ -308,7 +359,8 @@ export class GraphCanvas {
       }
       if (!moving && this._fitAfterTween) { this._fitAfterTween = false; this.fit(); }
     } else {
-      for (let i = 0; i < 2; i++) this._tick();
+      const steps = this.nodes.length > 900 ? 1 : 2;
+      for (let i = 0; i < steps; i++) this._tick();
       moving = this.alpha > 0.004;
     }
     this.draw();
@@ -316,29 +368,46 @@ export class GraphCanvas {
     else this.running = false;
   }
 
+  // Force step. Repulsion only acts within 600 px, so a uniform grid of 600 px cells makes it exact and close to
+  // linear in the number of items instead of quadratic.
   _tick() {
     const vis = this.nodes.filter(n => this.visible(n));
     const a = this.alpha;
     const rep = 1700;
     const lh = 22;
-    for (let i = 0; i < vis.length; i++) {
-      const p = vis[i];
-      for (let j = i + 1; j < vis.length; j++) {
-        const q = vis[j];
-        let dx = q.x - p.x, dy = q.y - p.y;
-        let d2 = dx * dx + dy * dy;
-        if (d2 < 0.01) { dx = ((i * 7 + j) % 5 - 2) * 0.05 + 0.01; dy = ((i + j * 3) % 5 - 2) * 0.05 + 0.01; d2 = dx * dx + dy * dy; }
-        if (d2 < 360000) {
-          const d = Math.sqrt(d2);
-          const f = (rep * a) / d2;
-          p.vx -= (dx / d) * f; p.vy -= (dy / d) * f; q.vx += (dx / d) * f; q.vy += (dy / d) * f;
-        }
-        // label-aware collision: keep the label pills (drawn under each node) from overlapping
-        const ox = (p.tw + q.tw) / 2 + 22 - Math.abs(dx);
-        const oy = lh + Math.max(p.r, q.r) + 8 - Math.abs(dy);
-        if (ox > 0 && oy > 0) {
-          if (oy < ox) { const s = Math.sign(dy) || 1; p.vy -= s * oy * 0.12 * a; q.vy += s * oy * 0.12 * a; }
-          else { const s = Math.sign(dx) || 1; p.vx -= s * ox * 0.06 * a; q.vx += s * ox * 0.06 * a; }
+    const CELL = 600;
+    const grid = new Map();
+    vis.forEach((p, i) => {
+      p._i = i;
+      const key = `${Math.floor(p.x / CELL)},${Math.floor(p.y / CELL)}`;
+      let cell = grid.get(key);
+      if (!cell) { cell = []; grid.set(key, cell); }
+      cell.push(p);
+    });
+    for (const p of vis) {
+      const gx0 = Math.floor(p.x / CELL), gy0 = Math.floor(p.y / CELL);
+      for (let gx = gx0 - 1; gx <= gx0 + 1; gx++) for (let gy = gy0 - 1; gy <= gy0 + 1; gy++) {
+        const cell = grid.get(`${gx},${gy}`);
+        if (!cell) continue;
+        for (const q of cell) {
+          if (q._i <= p._i) continue;
+          const i = p._i, j = q._i;
+          let dx = q.x - p.x, dy = q.y - p.y;
+          let d2 = dx * dx + dy * dy;
+          if (d2 < 0.01) { dx = ((i * 7 + j) % 5 - 2) * 0.05 + 0.01; dy = ((i + j * 3) % 5 - 2) * 0.05 + 0.01; d2 = dx * dx + dy * dy; }
+          if (d2 < 360000) {
+            const d = Math.sqrt(d2);
+            const mass = (p.kind === "cluster" ? 2.5 : 1) * (q.kind === "cluster" ? 2.5 : 1);
+            const f = (rep * a * mass) / d2;
+            p.vx -= (dx / d) * f; p.vy -= (dy / d) * f; q.vx += (dx / d) * f; q.vy += (dy / d) * f;
+          }
+          // label-aware collision: keep the label pills (drawn under each node) and cluster discs from overlapping
+          const ox = (p.tw + q.tw) / 2 + 22 - Math.abs(dx);
+          const oy = lh + Math.max(p.r, q.r) + 8 - Math.abs(dy);
+          if (ox > 0 && oy > 0) {
+            if (oy < ox) { const s = Math.sign(dy) || 1; p.vy -= s * oy * 0.12 * a; q.vy += s * oy * 0.12 * a; }
+            else { const s = Math.sign(dx) || 1; p.vx -= s * ox * 0.06 * a; q.vx += s * ox * 0.06 * a; }
+          }
         }
       }
     }
@@ -347,7 +416,8 @@ export class GraphCanvas {
       const dx = e.t.x - e.s.x, dy = e.t.y - e.s.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
       const L = 110 + (e.s.r + e.t.r) + Math.min(80, (e.s.tw + e.t.tw) * 0.12);
-      const f = (d - L) * 0.03 * a;
+      const w = e.kind === "link" ? Math.min(2, 0.4 + Math.log2(1 + (e.count || 1)) * 0.25) : 1;
+      const f = (d - L) * 0.03 * a * w;
       const fx = (dx / d) * f, fy = (dy / d) * f;
       e.s.vx += fx; e.s.vy += fy; e.t.vx -= fx; e.t.vy -= fy;
     }
@@ -377,35 +447,50 @@ export class GraphCanvas {
     if (!vis.length || this.w <= 1) return;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const n of vis) {
-      x0 = Math.min(x0, n.x - n.tw / 2 - 10); x1 = Math.max(x1, n.x + n.tw / 2 + 10);
+      x0 = Math.min(x0, n.x - Math.max(n.r, n.tw / 2 + 10)); x1 = Math.max(x1, n.x + Math.max(n.r, n.tw / 2 + 10));
       y0 = Math.min(y0, n.y - n.r); y1 = Math.max(y1, n.y + n.r + 26);
     }
-    const k = Math.min(1.8, Math.max(0.12, Math.min((this.w - pad * 2) / Math.max(1, x1 - x0), (this.h - pad * 2 - 60) / Math.max(1, y1 - y0))));
+    const k = Math.min(1.8, Math.max(0.05, Math.min((this.w - pad * 2) / Math.max(1, x1 - x0), (this.h - pad * 2 - 60) / Math.max(1, y1 - y0))));
     this.view.k = k;
     this.view.x = this.w / 2 - ((x0 + x1) / 2) * k;
     this.view.y = (this.h - 50) / 2 - ((y0 + y1) / 2) * k;
     this.draw();
+    this.onViewChange(this.view, { fit: true });
   }
 
   zoom(f, cx = this.w / 2, cy = this.h / 2) {
-    const k2 = Math.min(6, Math.max(0.08, this.view.k * f));
+    const k2 = Math.min(8, Math.max(0.05, this.view.k * f));
     const wx = (cx - this.view.x) / this.view.k, wy = (cy - this.view.y) / this.view.k;
+    const zoomIn = k2 > this.view.k;
     this.view.k = k2;
     this.view.x = cx - wx * k2;
     this.view.y = cy - wy * k2;
     this.draw();
+    this.onViewChange(this.view, { zoomIn, zoomOut: !zoomIn, cx, cy });
   }
 
-  _r(n) { return n.r * Math.max(1, 0.8 / this.view.k); }
+  // world radius: grows when zoomed far out (stays visible) and stops growing on screen past 2.5x zoom
+  _r(n) { const k = this.view.k; return n.r * Math.max(1, 0.8 / k) * Math.min(1, 2.5 / k); }
 
   _toWorld(sx, sy) { return { x: (sx - this.view.x) / this.view.k, y: (sy - this.view.y) / this.view.k }; }
   _toScreen(x, y) { return { x: x * this.view.k + this.view.x, y: y * this.view.k + this.view.y }; }
+
+  // Items on screen (with a margin), for culling and for zoom-driven expansion.
+  onScreen(n, margin = 40) {
+    const s = this._toScreen(n.x, n.y);
+    const r = this._r(n) * this.view.k;
+    return s.x + r > -margin && s.x - r < this.w + margin && s.y + r > -margin && s.y - r < this.h + margin;
+  }
+
+  screenRadius(n) { return this._r(n) * this.view.k; }
+
+  screenPos(n) { return this._toScreen(n.x, n.y); }
 
   _geom(e) {
     const ax = e.s.x, ay = e.s.y, bx = e.t.x, by = e.t.y;
     const dx = bx - ax, dy = by - ay;
     const d = Math.hypot(dx, dy) || 1;
-    let off = 0.07 * d + e.lane * 30;
+    let off = e.kind === "link" ? 0.04 * d : 0.07 * d + e.lane * 30;
     if (e.reversed) off = -off;
     const nx = -dy / d, ny = dx / d;
     return { ax, ay, bx, by, cx: (ax + bx) / 2 + nx * off, cy: (ay + by) / 2 + ny * off, d };
@@ -428,6 +513,8 @@ export class GraphCanvas {
     for (const e of this.edges) {
       if (!this.visible(e.s) || !this.visible(e.t)) continue;
       const g = this._geom(e);
+      if (p.x < Math.min(g.ax, g.bx, g.cx) - tol || p.x > Math.max(g.ax, g.bx, g.cx) + tol
+        || p.y < Math.min(g.ay, g.by, g.cy) - tol || p.y > Math.max(g.ay, g.by, g.cy) + tol) continue;
       let prev = bez(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, 0);
       for (let i = 1; i <= 14; i++) {
         const q = bez(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, i / 14);
@@ -437,6 +524,8 @@ export class GraphCanvas {
     }
     return null;
   }
+
+  _sel(n) { return { kind: n.kind === "cluster" ? "cluster" : "node", id: n.id }; }
 
   _bind() {
     const c = this.canvas;
@@ -461,7 +550,7 @@ export class GraphCanvas {
         return;
       }
       const n = this._hitNode(ev.offsetX, ev.offsetY);
-      const hv = n ? { kind: "node", id: n.id } : (() => { const e = this._hitEdge(ev.offsetX, ev.offsetY); return e ? { kind: "edge", id: e.id } : null; })();
+      const hv = n ? this._sel(n) : (() => { const e = this._hitEdge(ev.offsetX, ev.offsetY); return e ? { kind: e.kind === "link" ? "link" : "edge", id: e.id } : null; })();
       if ((hv && hv.id) !== (this.hover && this.hover.id)) { this.hover = hv; this.onHover(hv); this.draw(); }
       c.style.cursor = hv ? "pointer" : "grab";
     });
@@ -470,24 +559,27 @@ export class GraphCanvas {
       const d = this.drag;
       this.drag = null;
       c.classList.remove("dragging");
+      if (d && d.pan && d.moved) this.onViewChange(this.view, { pan: true });
       if (d && !d.moved) {
         const n = this._hitNode(ev.offsetX, ev.offsetY);
         const e = n ? null : this._hitEdge(ev.offsetX, ev.offsetY);
-        this.selected = n ? { kind: "node", id: n.id } : e ? { kind: "edge", id: e.id } : null;
+        this.selected = n ? this._sel(n) : e ? { kind: e.kind === "link" ? "link" : "edge", id: e.id } : null;
         this.onSelect(this.selected);
         this.draw();
       }
     });
     c.addEventListener("dblclick", (ev) => {
       const n = this._hitNode(ev.offsetX, ev.offsetY);
-      if (n) { n.fixed = false; this.reheat(0.3); } else this.fit();
+      if (n && n.kind === "cluster") this.onActivate(this._sel(n));
+      else if (n) { n.fixed = false; this.reheat(0.3); } else this.fit();
     });
     c.addEventListener("wheel", (ev) => { ev.preventDefault(); this.zoom(Math.exp(-ev.deltaY * 0.0015), ev.offsetX, ev.offsetY); }, { passive: false });
   }
 
   labelStats() {
     return { drawn: this.placed.length, overlaps: countOverlaps(this.placed), nodeLabels: this.labelCounts.nodes,
-      edgeLabels: this.labelCounts.edges, candidates: this.labelCounts.candidates, nodes: this.nodes.length, edges: this.edges.length };
+      edgeLabels: this.labelCounts.edges, candidates: this.labelCounts.candidates, nodes: this.nodes.length, edges: this.edges.length,
+      clusters: this.nodes.filter(n => n.kind === "cluster").length };
   }
 
   // ------------------------------------------------------------------ drawing
@@ -507,21 +599,24 @@ export class GraphCanvas {
     const focus = this.hover || this.selected;
     let ego = null;
     let egoEdges = new Set();
-    if (focus && focus.kind === "node" && this.adj.has(focus.id)) {
+    if (focus && (focus.kind === "node" || focus.kind === "cluster") && this.adj.has(focus.id)) {
       ego = new Set([focus.id, ...this.adj.get(focus.id)]);
       for (const e of this.edges) if (e.source === focus.id || e.target === focus.id) egoEdges.add(e.id);
-    } else if (focus && focus.kind === "edge") {
-      const e = this.edges.find(x => x.id === focus.id);
+    } else if (focus && (focus.kind === "edge" || focus.kind === "link")) {
+      const e = this.edgeById.get(focus.id);
       if (e) { ego = new Set([e.source, e.target]); egoEdges = new Set([e.id]); }
     }
-    const hubFocus = !!(focus && focus.kind === "node" && egoEdges.size > this.egoLabelMax);
+    const hubFocus = !!(focus && focus.kind !== "edge" && egoEdges.size > this.egoLabelMax);
     const hl = this.highlight;
     const anyHl = hl.nodes.size || hl.edges.size || hl.path.size;
     const nodeAlpha = (n) => {
       if (ego) return ego.has(n.id) ? 1 : 0.15;
       if (anyHl) return hl.nodes.has(n.id) ? 1 : 0.22;
-      return (n.degree || 0) === 0 ? 0.4 : 1;
+      return n.kind !== "cluster" && (n.degree || 0) === 0 ? 0.4 : 1;
     };
+    // world-space viewport, for culling
+    const vw = { x0: (-40 - this.view.x) / k, y0: (-40 - this.view.y) / k, x1: (this.w + 40 - this.view.x) / k, y1: (this.h + 40 - this.view.y) / k };
+    const inView = (n) => n.x + n.r > vw.x0 && n.x - n.r < vw.x1 && n.y + n.r > vw.y0 && n.y - n.r < vw.y1;
 
     ctx.save();
     ctx.translate(this.view.x, this.view.y);
@@ -538,68 +633,102 @@ export class GraphCanvas {
     const edgeLabelCands = [];
     for (const e of this.edges) {
       if (!this.visible(e.s) || !this.visible(e.t)) continue;
+      if (Math.max(e.s.x, e.t.x) < vw.x0 || Math.min(e.s.x, e.t.x) > vw.x1 || Math.max(e.s.y, e.t.y) < vw.y0 || Math.min(e.s.y, e.t.y) > vw.y1) continue;
       const g = this._geom(e);
+      const link = e.kind === "link";
       const onPath = hl.path.has(e.id);
       const isHl = onPath || hl.edges.has(e.id);
       const inEgo = egoEdges.has(e.id);
-      let alpha = 0.7;
-      if (ego) alpha = inEgo ? 0.95 : 0.15;
-      else if (anyHl) alpha = isHl ? 0.95 : 0.15;
+      let alpha = link ? 0.42 : 0.7;
+      if (ego) alpha = inEgo ? 0.95 : 0.1;
+      else if (anyHl) alpha = isHl ? 0.95 : 0.12;
       const inactive = e.active === false || (e.active === undefined && e.status === "superseded");
       const color = inactive ? C.violet : onPath || isHl ? C.accent : inEgo ? C.text : C.edge;
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = color;
-      ctx.lineWidth = (onPath ? 2.6 : isHl || inEgo ? 1.8 : 1.1) / Math.sqrt(k);
+      const base = link ? Math.min(7, 1 + Math.log2(e.count || 1) * 0.9) : 1.1;
+      ctx.lineWidth = (onPath ? 2.6 : isHl || inEgo ? Math.max(1.8, base) : base) / Math.sqrt(k);
       ctx.setLineDash(inactive ? [6 / k, 5 / k] : []);
       ctx.beginPath();
       ctx.moveTo(g.ax, g.ay);
       ctx.quadraticCurveTo(g.cx, g.cy, g.bx, g.by);
       ctx.stroke();
       ctx.setLineDash([]);
-      // arrowhead where the curve meets the target disc
-      const tEnd = Math.max(0.5, 1 - (this._r(e.t) + 2.5 / k) / Math.max(1, g.d));
-      const tip = bez(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, tEnd);
-      const tan = bezTangent(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, tEnd);
-      const ang = Math.atan2(tan.y, tan.x);
-      const sz = (isHl || inEgo ? 7.5 : 6) / Math.sqrt(k);
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(tip.x, tip.y);
-      ctx.lineTo(tip.x - sz * Math.cos(ang - 0.42), tip.y - sz * Math.sin(ang - 0.42));
-      ctx.lineTo(tip.x - sz * Math.cos(ang + 0.42), tip.y - sz * Math.sin(ang + 0.42));
-      ctx.closePath();
-      ctx.fill();
+      if (!link) {
+        // arrowhead where the curve meets the target disc
+        const tEnd = Math.max(0.5, 1 - (this._r(e.t) + 2.5 / k) / Math.max(1, g.d));
+        const tip = bez(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, tEnd);
+        const tan = bezTangent(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, tEnd);
+        const ang = Math.atan2(tan.y, tan.x);
+        const sz = (isHl || inEgo ? 7.5 : 6) / Math.sqrt(k);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(tip.x - sz * Math.cos(ang - 0.42), tip.y - sz * Math.sin(ang - 0.42));
+        ctx.lineTo(tip.x - sz * Math.cos(ang + 0.42), tip.y - sz * Math.sin(ang + 0.42));
+        ctx.closePath();
+        ctx.fill();
+      }
       const autoLabel = onPath || (inEgo && !hubFocus);
-      if (autoLabel || (this.edgeLabels && alpha > 0.5)) {
+      if (autoLabel || (this.edgeLabels && alpha > 0.4)) {
         const mid = bez(g.ax, g.ay, g.cx, g.cy, g.bx, g.by, 0.5);
+        const text = link ? `${e.count} · ${(e.types || []).slice(0, 2).map(t => t[0]).join(", ")}` : e.type;
         // focus/path predicates outrank ordinary node names; optional edge labels never displace a node name
-        edgeLabelCands.push({ e, mid, priority: autoLabel ? 850000 : -1000 + (e.confidence || 0) * 100, color: onPath || isHl ? C.accent : C.muted });
+        edgeLabelCands.push({ e, mid, text, priority: autoLabel ? 850000 : -1000 + (e.confidence || 0) * 100 + (e.count || 0), color: onPath || isHl ? C.accent : C.muted });
       }
     }
     for (const n of this.nodes) {
-      if (!this.visible(n)) continue;
+      if (!this.visible(n) || !inView(n)) continue;
       const alpha = nodeAlpha(n);
+      const r = this._r(n);
       ctx.globalAlpha = alpha;
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, this._r(n), 0, Math.PI * 2);
-      ctx.fillStyle = this.colorOf(n);
-      ctx.fill();
-      ctx.lineWidth = 1.5 / Math.sqrt(k);
-      ctx.strokeStyle = C.panel;
-      ctx.stroke();
-      if ((n.degree || 0) === 0) {
-        ctx.setLineDash([3 / k, 3 / k]);
+      if (n.kind === "cluster") {
         ctx.beginPath();
-        ctx.arc(n.x, n.y, this._r(n) + 3 / Math.sqrt(k), 0, Math.PI * 2);
-        ctx.strokeStyle = C.muted;
-        ctx.lineWidth = 1 / Math.sqrt(k);
+        ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = this.colorOf(n);
+        ctx.globalAlpha = alpha * 0.22;
+        ctx.fill();
+        ctx.globalAlpha = alpha;
+        // class composition ring
+        const total = Object.values(n.labels || {}).reduce((s, v) => s + v, 0) || 1;
+        let start = -Math.PI / 2;
+        ctx.lineWidth = Math.max(2.5, r * 0.16);
+        for (const [lab, cnt] of Object.entries(n.labels || {})) {
+          const sweep = (cnt / total) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, r - ctx.lineWidth / 2, start, start + sweep);
+          ctx.strokeStyle = this.labelColor(lab);
+          ctx.stroke();
+          start += sweep;
+        }
+        if (start < Math.PI * 1.5 - 0.01) {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, r - ctx.lineWidth / 2, start, Math.PI * 1.5);
+          ctx.strokeStyle = C.muted;
+          ctx.stroke();
+        }
+      } else {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = this.colorOf(n);
+        ctx.fill();
+        ctx.lineWidth = 1.5 / Math.sqrt(k);
+        ctx.strokeStyle = C.panel;
         ctx.stroke();
-        ctx.setLineDash([]);
+        if ((n.degree || 0) === 0) {
+          ctx.setLineDash([3 / k, 3 / k]);
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, r + 3 / Math.sqrt(k), 0, Math.PI * 2);
+          ctx.strokeStyle = C.muted;
+          ctx.lineWidth = 1 / Math.sqrt(k);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
       }
-      const sel = this.selected && this.selected.kind === "node" && this.selected.id === n.id;
+      const sel = this.selected && this.selected.id === n.id;
       if (sel || hl.nodes.has(n.id) || (this.hover && this.hover.id === n.id)) {
         ctx.beginPath();
-        ctx.arc(n.x, n.y, this._r(n) + 3.5 / Math.sqrt(k), 0, Math.PI * 2);
+        ctx.arc(n.x, n.y, r + 3.5 / Math.sqrt(k), 0, Math.PI * 2);
         ctx.strokeStyle = sel ? C.text : C.accent;
         ctx.lineWidth = 2 / Math.sqrt(k);
         ctx.stroke();
@@ -608,23 +737,38 @@ export class GraphCanvas {
     ctx.restore();
     ctx.globalAlpha = 1;
 
-    // ---- screen-space labels with collision-free placement
-    const items = [];
+    // ---- cluster counts, drawn in screen space so they stay legible
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const n of this.nodes) {
+      if (n.kind !== "cluster" || !this.visible(n) || !inView(n)) continue;
+      const rs = this._r(n) * k;
+      if (rs < 9) continue;
+      const s = this._toScreen(n.x, n.y);
+      ctx.globalAlpha = nodeAlpha(n);
+      ctx.font = `650 ${Math.min(15, Math.max(10, rs * 0.42))}px ${C.mono}`;
+      ctx.fillStyle = C.text;
+      ctx.fillText(n.size >= 10000 ? `${Math.round(n.size / 1000)}k` : String(n.size), s.x, s.y + 0.5);
+    }
+    ctx.globalAlpha = 1;
+
+    // ---- screen-space labels with collision-free placement (budgeted: the best candidates only)
+    let items = [];
     const obstacles = [];
     const labelH = 18;
     for (const n of this.nodes) {
-      if (!this.visible(n)) continue;
+      if (!this.visible(n) || !inView(n)) continue;
       const s = this._toScreen(n.x, n.y);
       const rs = Math.max(3, this._r(n) * k);
       obstacles.push({ id: "n:" + n.id, x: s.x - rs, y: s.y - rs, w: rs * 2, h: rs * 2 });
       const alpha = nodeAlpha(n);
       if (alpha < 0.3) continue;
       const w = n.tw + 14;
-      const sel = this.selected && this.selected.kind === "node" && this.selected.id === n.id;
+      const sel = this.selected && this.selected.id === n.id;
       const hov = this.hover && this.hover.id === n.id;
-      let pr = (n.degree || 0) * 100 + n.r;
+      let pr = n.kind === "cluster" ? 200 + Math.sqrt(n.size || 1) * 60 + rs : (n.degree || 0) * 100 + n.r;
       if (sel) pr = 1e6; else if (hov) pr = 9e5; else if (ego && ego.has(n.id)) pr = 8e5 + pr; else if (hl.nodes.has(n.id)) pr = 7e5 + pr;
-      if ((n.degree || 0) === 0 && !sel && !hov) pr -= 1000;
+      if (n.kind !== "cluster" && (n.degree || 0) === 0 && !sel && !hov) pr -= 1000;
       items.push({ id: "n:" + n.id, owner: "n:" + n.id, w, h: labelH, priority: pr, node: n, alpha,
         anchors: [{ x: s.x - w / 2, y: s.y + rs + 4 }, { x: s.x - w / 2, y: s.y - rs - 4 - labelH },
           { x: s.x + rs + 5, y: s.y - labelH / 2 }, { x: s.x - rs - 5 - w, y: s.y - labelH / 2 }] });
@@ -632,11 +776,17 @@ export class GraphCanvas {
     ctx.font = `500 10.5px ${C.mono}`;
     for (const c of edgeLabelCands) {
       const s = this._toScreen(c.mid.x, c.mid.y);
-      const w = ctx.measureText(c.e.type).width + 10;
+      if (s.x < -50 || s.x > this.w + 50 || s.y < -20 || s.y > this.h + 20) continue;
+      const w = ctx.measureText(c.text).width + 10;
       const h = 15;
       items.push({ id: "e:" + c.e.id, w, h, priority: c.priority, edge: c, anchors: [{ x: s.x - w / 2, y: s.y - h / 2 },
         { x: s.x - w / 2, y: s.y - h - 2 }, { x: s.x - w / 2, y: s.y + 2 }] });
     }
+    const candidates = items.length;
+    // zoom-adaptive label budget: an overview names only its largest groups and hubs, detail grows as you zoom in
+    const budget = Math.round(Math.min(this.labelBudget, 30 + 120 * k));
+    const pinned = items.filter(i => i.priority >= 7e5);
+    if (items.length > budget) items = [...pinned, ...items.filter(i => i.priority < 7e5).sort((a, b) => b.priority - a.priority).slice(0, Math.max(0, budget - pinned.length))];
     const placed = placeLabels(items, obstacles, 2);
     const byId = new Map(items.map(i => [i.id, i]));
     let nNodes = 0, nEdges = 0;
@@ -648,14 +798,16 @@ export class GraphCanvas {
         roundRect(ctx, r.x, r.y, r.w, r.h, 5);
         ctx.fillStyle = C.labelBg;
         ctx.fill();
-        ctx.strokeStyle = C.border;
+        ctx.strokeStyle = it.node.kind === "cluster" ? C.edge : C.border;
         ctx.lineWidth = 1;
+        if (it.node.kind === "cluster") ctx.setLineDash([3, 2]);
         ctx.stroke();
-        ctx.font = `${it.priority >= 8e5 ? 650 : 550} 12px ${C.sans}`;
+        ctx.setLineDash([]);
+        ctx.font = `${it.priority >= 8e5 ? 650 : it.node.kind === "cluster" ? 600 : 550} 12px ${C.sans}`;
         ctx.fillStyle = C.text;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(it.node.name, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
+        ctx.fillText(it.node.label, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
       } else {
         nEdges++;
         ctx.globalAlpha = 0.95;
@@ -666,11 +818,11 @@ export class GraphCanvas {
         ctx.fillStyle = it.edge.color;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(it.edge.e.type, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
+        ctx.fillText(it.edge.text, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
       }
     }
     ctx.globalAlpha = 1;
     this.placed = placed;
-    this.labelCounts = { nodes: nNodes, edges: nEdges, candidates: items.length };
+    this.labelCounts = { nodes: nNodes, edges: nEdges, candidates };
   }
 }

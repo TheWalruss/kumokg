@@ -1,4 +1,6 @@
-// Explorer: live graph canvas, search + PPR paths, floating timeline, layouts, provenance drawer, health, export.
+// Explorer: a budgeted, server-filtered graph canvas. The server (/api/view) applies the filters and folds whatever does
+// not fit the detail budget into groups; groups open on double-click, on zoom, or by themselves as filters narrow the
+// match. Search + PPR paths, floating timeline, layouts, provenance drawer, health, export.
 import { api, el, $, toast, connectSSE, initTopbar, renderEvidence, triple, colorMap, classColor, fmtPct, PALETTE,
   popover, closePopover, clientLog, trapErrors, debounce, clsBadge } from "/assets/kumo.js";
 import { GraphCanvas } from "/assets/graph-canvas.js";
@@ -9,76 +11,173 @@ let view = null;
 let doctorCard = null;
 let mode = "local";
 let colorBy = "label";
-const hiddenLabels = new Set();
-const hiddenMods = new Set();
 let breakpoints = [];
 let asOf = null;
 let selectedAdapter = null;
 let lastSearch = null;
 let playTimer = null;
 let reported = false;
+let ticket = 0;
+
+const filters = { q: "", nbrs: false, doc: "", minConf: 0, hideIsolated: false };
+const hiddenLabels = new Set();
+const hiddenPreds = new Set();
+const hiddenMods = new Set();
+const expanded = new Set();
+const collapsed = new Set();
+let reveal = [];
+let budget = 150;
 
 // replaceChildren() stringifies arrays and nulls ("[object HTMLDivElement]", "null"); flatten and skip empties like el() does.
 const fill = (node, ...children) => node.replaceChildren(...children.flat(Infinity).filter(c => c !== undefined && c !== null && c !== false));
+const fmtN = (n) => Number(n || 0).toLocaleString();
 
 const reducedMotion = new URLSearchParams(location.search).has("snapshot") || matchMedia("(prefers-reduced-motion: reduce)").matches;
-const gc = new GraphCanvas($("#graph"), { onSelect: (s) => openDrawer(s), instant: reducedMotion });
+const gc = new GraphCanvas($("#graph"), {
+  onSelect: (s) => openDrawer(s), instant: reducedMotion,
+  onActivate: (s) => { if (s.kind === "cluster") expand(s.id); },
+  onViewChange: (v, how) => onZoom(how || {}),
+});
 
 function nodeColor(n) {
   if (colorBy === "community") return n.community >= 0 ? PALETTE[n.community % PALETTE.length] : "#9aa3b0";
+  if (n.kind === "cluster") {
+    const top = Object.entries(n.labels || {}).sort((a, b) => b[1] - a[1])[0];
+    return top ? classColor(top[0]) : "#9aa3b0";
+  }
   return classColor(n.label);
 }
 
-function isVisible(n) {
-  if (hiddenLabels.has(n.label)) return false;
-  if (hiddenMods.size && n.modalities.length && n.modalities.every(m => hiddenMods.has(m))) return false;
-  return true;
+// ------------------------------------------------------------------------------------------ data
+function filterParams() {
+  const p = new URLSearchParams();
+  if (asOf) p.set("as_of", asOf);
+  if ($("#superseded").checked) p.set("superseded", "1");
+  if (filters.q) p.set("q", filters.q);
+  if (filters.q && filters.nbrs) p.set("nbrs", "1");
+  if (filters.doc) p.set("doc", filters.doc);
+  if (filters.minConf > 0) p.set("min_conf", String(filters.minConf));
+  if (filters.hideIsolated) p.set("hide_isolated", "1");
+  if (hiddenLabels.size) p.set("hide_classes", [...hiddenLabels].join(","));
+  if (hiddenMods.size) p.set("hide_mods", [...hiddenMods].join(","));
+  if (hiddenPreds.size && view) {
+    const all = view.predicates.map(([p]) => p);
+    const shown = all.filter(x => !hiddenPreds.has(x));
+    if (shown.length < hiddenPreds.size) p.set("preds", shown.length ? shown.join(",") : "__none__");
+    else p.set("hide_preds", [...hiddenPreds].join(","));
+  }
+  return p;
 }
 
-// ------------------------------------------------------------------------------------------ data
-async function loadGraph() {
-  const params = new URLSearchParams();
-  if (asOf) params.set("as_of", asOf);
-  if ($("#superseded").checked) params.set("include_superseded", "1");
-  view = await api(`/api/graph?${params}`);
+async function loadView() {
+  const p = filterParams();
+  p.set("budget", String(budget));
+  if (expanded.size) p.set("expanded", [...expanded].join(","));
+  if (collapsed.size) p.set("collapsed", [...collapsed].join(","));
+  if (reveal.length) p.set("reveal", reveal.join(","));
+  const mine = ++ticket;
+  $("#counts").textContent = "loading…";
+  const v = await api(`/api/view?${p}`);
+  if (mine !== ticket) return;
+  view = v;
   colorMap(view.labels);
   breakpoints = view.temporal_breakpoints;
-  gc.setData(view.nodes, view.edges);
-  gc.setColor(nodeColor);
-  gc.setVisible(isVisible);
-  const active = view.edges.filter(e => e.active !== false).length;
-  const inactive = view.edges.length - active;
-  $("#counts").textContent = `${view.nodes.length} nodes · ${active} active` + (inactive ? ` · ${inactive} superseded` : "");
+  gc.setData(view.items, [...view.edges, ...view.links]);
+  gc.setColor(nodeColor, classColor);
+  const c = view.counts;
+  fill($("#counts"), `${fmtN(c.visible)} shown · `,
+    el("span", { title: `${fmtN(c.nodes_total)} entities in the graph` }, c.nodes === c.nodes_total ? `${fmtN(c.nodes)} entities` : `${fmtN(c.nodes)} of ${fmtN(c.nodes_total)} entities`),
+    c.clusters ? ` in ${fmtN(c.clusters)} groups` : "", ` · ${fmtN(c.edges)} relations`,
+    view.truncated_edges ? el("span", { class: "tag warn", title: "Lowest-confidence relations are not drawn" }, `${fmtN(view.truncated_edges)} not drawn`) : null);
   renderLegend();
+  renderPreds();
   renderTimeline();
-  if (lastSearch) runSearch(lastSearch, true);
   if (!reported) {
     reported = true;
     setTimeout(() => clientLog("explorer", "render", { stats: gc.labelStats() }), 1200);
   }
 }
 
-const reloadGraph = debounce(() => { loadGraph(); loadHealth(); }, 250);
+const reload = debounce(() => loadView().catch(showError), 200);
+const reloadGraph = debounce(() => { loadView().catch(showError); loadHealth(); }, 250);
+
+function showError(e) { toast(e.message, true); }
+
+// Filters change the folding, so group ids from the previous view no longer apply.
+function refilter() {
+  expanded.clear();
+  collapsed.clear();
+  reload();
+}
+
+function expand(id) {
+  expanded.add(id);
+  collapsed.delete(id);
+  reload();
+}
+
+function collapse(id) {
+  collapsed.add(id);
+  expanded.delete(id);
+  for (const x of [...expanded]) if (x.startsWith(id + ".")) expanded.delete(x);
+  reload();
+}
+
+// Zooming in on a large group opens it; zooming far out folds groups the user opened whose members shrank to a speck.
+const onZoom = debounce((how) => {
+  if (!view || view.mode !== "clustered" || !$("#zoom-expand").checked || how.fit) return;
+  const minSide = Math.min(gc.w, gc.h);
+  if (how.zoomIn) {
+    const big = gc.nodes.filter(n => n.kind === "cluster" && gc.onScreen(n, 0) && gc.screenRadius(n) > Math.max(70, minSide * 0.13))
+      .sort((a, b) => gc.screenRadius(b) - gc.screenRadius(a)).slice(0, 2);
+    if (big.length) { big.forEach(n => { expanded.add(n.id); collapsed.delete(n.id); }); reload(); }
+  } else if (how.zoomOut) {
+    let changed = false;
+    for (const id of [...expanded]) {
+      const members = gc.nodes.filter(n => (n.path || []).includes(id));
+      if (!members.length) continue;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const m of members) { const s = gc.screenPos(m); x0 = Math.min(x0, s.x); x1 = Math.max(x1, s.x); y0 = Math.min(y0, s.y); y1 = Math.max(y1, s.y); }
+      if (Math.max(x1 - x0, y1 - y0) < 50) { expanded.delete(id); collapsed.add(id); changed = true; }
+    }
+    if (changed) reload();
+  }
+}, 380);
 
 function renderLegend() {
-  const counts = {};
-  view.nodes.forEach(n => { counts[n.label] = (counts[n.label] || 0) + 1; });
+  const counts = view.counts.by_label || {};
   const box = $("#labels");
   box.innerHTML = "";
   if (colorBy === "community") {
     const comms = {};
-    view.nodes.forEach(n => { if (n.community >= 0) comms[n.community] = (comms[n.community] || 0) + 1; });
+    view.items.forEach(n => { if (n.community >= 0) comms[n.community] = (comms[n.community] || 0) + (n.kind === "cluster" ? n.size : 1); });
     Object.entries(comms).sort((a, b) => b[1] - a[1]).slice(0, 12).forEach(([c, n]) => box.append(el("div", { class: "legend-row" },
-      el("span", { class: "swatch", style: { background: PALETTE[c % PALETTE.length] } }), `Community ${c}`, el("span", { class: "n" }, n))));
+      el("span", { class: "swatch", style: { background: PALETTE[c % PALETTE.length] } }), `Group ${Number(c) + 1}`, el("span", { class: "n" }, fmtN(n)))));
     box.append(el("div", { class: "tiny muted", style: { marginTop: "4px" } }, "Filter by class:"));
   }
   view.labels.forEach(l => box.append(el("label", { class: "legend-row check" },
-    el("input", { type: "checkbox", checked: !hiddenLabels.has(l), onchange: (e) => { e.target.checked ? hiddenLabels.delete(l) : hiddenLabels.add(l); gc.setVisible(isVisible); } }),
-    clsBadge(l), el("span", { class: "n" }, counts[l] || 0))));
+    el("input", { type: "checkbox", checked: !hiddenLabels.has(l), onchange: (e) => { e.target.checked ? hiddenLabels.delete(l) : hiddenLabels.add(l); refilter(); } }),
+    clsBadge(l), el("span", { class: "n" }, hiddenLabels.has(l) ? "hidden" : fmtN(counts[l] || 0)))));
   const mbox = $("#modalities");
   mbox.innerHTML = "";
   view.modalities.forEach(m => mbox.append(el("label", { class: "check small chip" },
-    el("input", { type: "checkbox", checked: !hiddenMods.has(m), onchange: (e) => { e.target.checked ? hiddenMods.delete(m) : hiddenMods.add(m); gc.setVisible(isVisible); } }), m)));
+    el("input", { type: "checkbox", checked: !hiddenMods.has(m), onchange: (e) => { e.target.checked ? hiddenMods.delete(m) : hiddenMods.add(m); refilter(); } }), m)));
+  const docSel = $("#f-doc");
+  if (docSel.options.length <= 1) view.docs.forEach(d => docSel.append(el("option", { value: d.doc_id }, d.name)));
+  docSel.value = filters.doc;
+}
+
+let showAllPreds = false;
+function renderPreds() {
+  const shownCounts = new Map(view.counts.by_predicate);
+  const q = ($("#pred-q").value || "").toLowerCase();
+  const rows = view.predicates.filter(([p]) => !q || p.toLowerCase().includes(q));
+  const limit = showAllPreds || q ? rows.length : 24;
+  fill($("#preds"), rows.slice(0, limit).map(([p, total]) => el("label", { class: "legend-row check", title: `${fmtN(total)} active edges in the graph` },
+    el("input", { type: "checkbox", checked: !hiddenPreds.has(p), onchange: (e) => { e.target.checked ? hiddenPreds.delete(p) : hiddenPreds.add(p); refilter(); } }),
+    el("span", { class: "mono small" }, p), el("span", { class: "n" }, hiddenPreds.has(p) ? "hidden" : fmtN(shownCounts.get(p) || 0)))),
+    rows.length > limit ? el("button", { type: "button", class: "linkish small", onclick: () => { showAllPreds = true; renderPreds(); } }, `show all ${rows.length}`) : null);
+  $("#pred-count").textContent = hiddenPreds.size ? `${hiddenPreds.size} hidden` : `${view.predicates.length}`;
 }
 
 // ------------------------------------------------------------------------------------------ health pill
@@ -88,7 +187,7 @@ async function loadHealth() {
     const d = doctorCard;
     const score = Number(d.score);
     const cls = score >= 95 ? "ok" : score >= 80 ? "warn" : "bad";
-    $("#health-pill").replaceChildren(`${d.nodes} nodes · ${d.edges.total} edges · Health `,
+    $("#health-pill").replaceChildren(`${fmtN(d.nodes)} nodes · ${fmtN(d.edges.total)} edges · Health `,
       el("span", { class: `score ${cls}` }, score.toFixed(score % 1 ? 1 : 0)), " ▾");
   } catch (e) {
     $("#health-pill").textContent = "health unavailable";
@@ -127,15 +226,18 @@ function fmtPoint(t) {
 function renderTimeline() {
   const track = $("#track");
   track.querySelectorAll(".mk").forEach(m => m.remove());
-  const points = [...breakpoints, null];
-  const idx = asOf === null ? points.length - 1 : Math.max(0, breakpoints.indexOf(asOf));
-  const sameDate = breakpoints.length && breakpoints.every(b => fmtPoint(b).date === fmtPoint(breakpoints[0]).date);
+  // many change points would crowd the rail: show at most 40, evenly spaced, plus "Now"
+  const step = Math.max(1, Math.ceil(breakpoints.length / 40));
+  const pts = breakpoints.filter((_, i) => i % step === 0 || breakpoints[i] === asOf);
+  const points = [...pts, null];
+  const idx = asOf === null ? points.length - 1 : Math.max(0, pts.indexOf(asOf));
+  const sameDate = pts.length && pts.every(b => fmtPoint(b).date === fmtPoint(pts[0]).date);
   points.forEach((p, i) => {
     const left = points.length === 1 ? 50 : 4 + (i / (points.length - 1)) * 92;
     const f = p ? fmtPoint(p) : null;
     const label = p === null ? "Now" : sameDate && f.time ? f.time : f.date + (f.time ? ` ${f.time}` : "");
     track.append(el("button", { type: "button", class: `mk${i === idx ? " on" : ""}${i < idx ? " past" : ""}`, style: { left: `${left}%` },
-      title: p === null ? "Current state" : `as of ${p}`, onclick: () => setAsOf(p) }, el("span", {}, label)));
+      title: p === null ? "Current state" : `as of ${p}`, onclick: () => setAsOf(p) }, el("span", {}, points.length > 12 && p !== null && i !== idx ? "" : label)));
   });
   $("#rail-fill").style.width = points.length === 1 ? "100%" : `${(idx / (points.length - 1)) * 100}%`;
   const f = asOf ? fmtPoint(asOf) : null;
@@ -146,7 +248,7 @@ function renderTimeline() {
 function setAsOf(p) {
   asOf = p;
   renderTimeline();
-  loadGraph();
+  refilter();
 }
 
 function togglePlay() {
@@ -171,12 +273,16 @@ async function runSearch(q, quiet = false) {
   if (!quiet) box.replaceChildren(el("div", { class: "muted small" }, "Searching…"));
   try {
     const r = await api(`/api/search?${params}`);
-    gc.setHighlight({ nodes: r.nodes.map(n => n.id).concat(r.seeds.map(s => s.id)), edges: r.edges.map(e => e.id), path: r.path_edges || [] });
-    const names = new Map(view.nodes.map(n => [n.id, n.name]));
+    const ids = [...new Set([...r.seeds.map(s => s.id), ...r.nodes.map(n => n.id), ...r.edges.slice(0, 10).flatMap(e => [e.source, e.target])])].slice(0, 30);
+    const before = reveal.join(",");
+    reveal = ids;
+    if (reveal.join(",") !== before) await loadView();
+    gc.setHighlight({ nodes: ids, edges: r.edges.map(e => e.id), path: r.path_edges || [] });
+    const names = r.names || {};
     fill(box,
       el("div", { class: "row small muted" }, el("span", { class: "chip" }, r.mode), `${r.edges.length} facts · ~${r.tokens_estimate} tokens · ${r.latency_ms} ms`),
       (r.paths || []).length ? el("div", { class: "stack", style: { gap: "4px" } }, el("h3", {}, "Multi-hop paths"),
-        r.paths.slice(0, 4).map(p => el("div", { class: "result mono small", onclick: () => gc.focus(p[p.length - 1]) }, p.map(id => names.get(id) || id).join(" → ")))) : null,
+        r.paths.slice(0, 4).map(p => el("div", { class: "result mono small", onclick: () => gc.focus(p[p.length - 1]) }, p.map(id => names[id] || id).join(" → ")))) : null,
       el("h3", {}, "Facts"),
       r.edges.slice(0, 12).map(e => el("div", { class: "result", onclick: () => { gc.select({ kind: "edge", id: e.id }); openDrawer({ kind: "edge", id: e.id }); } },
         triple(e.source_name, e.type, e.target_name), e.quote ? el("div", { class: "muted small", style: { marginTop: "3px" } }, `“${e.quote.replace(/\s+/g, " ")}”`) : null,
@@ -187,9 +293,23 @@ async function runSearch(q, quiet = false) {
   }
 }
 
+// Bring an entity onto the canvas (opening the groups that hold it), then select it.
+async function revealAndSelect(id) {
+  if (!gc.byId.has(id)) {
+    reveal = [...new Set([...reveal, id])];
+    await loadView();
+  }
+  if (gc.byId.has(id)) gc.focus(id);
+  gc.select({ kind: "node", id });
+  openDrawer({ kind: "node", id });
+}
+
 // ------------------------------------------------------------------------------------------ drawer
 const isEmpty = (v) => v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length)
   || (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length);
+
+const entityButton = (id, name, label) => el("span", { class: "row", style: { gap: "5px" } },
+  el("button", { type: "button", class: "linkish", onclick: () => revealAndSelect(id) }, name), label ? clsBadge(label) : null);
 
 async function openDrawer(sel) {
   if (!sel) { closeDrawer(); return; }
@@ -197,39 +317,83 @@ async function openDrawer(sel) {
   drawer.classList.add("open");
   drawer.setAttribute("aria-hidden", "false");
   const body = $("#drawer-body");
-  body.replaceChildren(el("div", { class: "muted" }, "Loading provenance…"));
+  body.replaceChildren(el("div", { class: "muted" }, "Loading…"));
   try {
-    const d = await api(`/api/evidence/${encodeURIComponent(sel.id)}`);
+    if (sel.kind === "cluster") return await clusterDrawer(sel.id, body);
+    if (sel.kind === "link") return await linkDrawer(sel.id, body);
+    const d = await api(`/api/evidence/${encodeURIComponent(sel.id)}?relations=120`);
     $("#drawer-title").textContent = d.kind === "node" ? d.name : d.type;
-    const names = new Map(view.nodes.map(n => [n.id, n]));
+    const item = gc.byId.get(d.id);
+    const path = item && item.path ? item.path : [];
     const head = d.kind === "node"
       ? el("dl", { class: "kv" }, el("dt", {}, "class"), el("dd", {}, clsBadge(d.label)),
           d.aliases && d.aliases.length ? [el("dt", {}, "aliases"), el("dd", {}, d.aliases.join(", "))] : null,
           Object.entries(d.properties || {}).filter(([, v]) => !isEmpty(v))
             .map(([k, v]) => [el("dt", {}, k), el("dd", { class: "mono small" }, typeof v === "object" ? JSON.stringify(v) : String(v))]),
           el("dt", {}, "id"), el("dd", { class: "mono small" }, d.id))
-      : el("div", { class: "stack" }, triple(d.source_name, d.type, d.target_name, names.get(d.source)?.label, names.get(d.target)?.label),
+      : el("div", { class: "stack" }, triple(d.source_name, d.type, d.target_name),
           el("dl", { class: "kv" }, el("dt", {}, "status"), el("dd", {}, el("span", { class: `tag ${d.status === "approved" ? "ok" : "violet"}` }, d.status)),
             el("dt", {}, "valid"), el("dd", { class: "mono small" }, `${d.valid_from || "—"} → ${d.valid_to || "open"}`),
             el("dt", {}, "confidence"), el("dd", { class: "mono small" }, Number(d.confidence).toFixed(3)),
             d.superseded_by ? [el("dt", {}, "superseded by"), el("dd", {}, el("a", { href: "#", onclick: (e) => { e.preventDefault(); openDrawer({ kind: "edge", id: d.superseded_by }); } }, d.superseded_by))] : null,
             el("dt", {}, "id"), el("dd", { class: "mono small" }, d.id)));
-    const incident = d.kind === "node" ? view.edges.filter(e => e.source === d.id || e.target === d.id) : [];
-    const neighbours = incident.slice(0, 60);
-    fill(body, head,
-      neighbours.length ? el("div", { class: "stack", style: { gap: "5px" } },
-        el("h3", {}, neighbours.length < incident.length ? `Relations (${neighbours.length} of ${incident.length})` : `Relations (${incident.length})`),
-        incident.length > gc.egoLabelMax ? el("div", { class: "muted small" }, "Hub node: predicates are listed here instead of on the canvas.") : null,
-        neighbours.map(e => el("div", { class: "result", onclick: () => { gc.select({ kind: "edge", id: e.id }); openDrawer({ kind: "edge", id: e.id }); } },
-          triple(names.get(e.source)?.name || e.source, e.type, names.get(e.target)?.name || e.target)))) : null,
+    const inc = d.incident;
+    fill(body,
+      el("div", { class: "row wrap" },
+        d.kind === "node" ? el("a", { class: "btn small", href: `/analyzer?tab=relations&filter=${encodeURIComponent(`node:"${d.name.replace(/"/g, "")}"`)}` }, "Relations in Analyzer") : null,
+        d.kind === "node" && path.length ? el("button", { type: "button", class: "small", onclick: () => collapse(path[path.length - 1]) }, "Fold into its group") : null,
+        d.kind === "edge" ? [entityButton(d.source, d.source_name), entityButton(d.target, d.target_name)] : null),
+      head,
+      inc && inc.total ? el("div", { class: "stack", style: { gap: "5px" } },
+        el("h3", {}, inc.relations.length < inc.total ? `Relations (${inc.relations.length} of ${inc.total})` : `Relations (${inc.total})`),
+        inc.total > gc.egoLabelMax ? el("div", { class: "chips" }, inc.by_predicate.slice(0, 10).map(([p, n]) => el("span", { class: "chip" }, `${p} ${n}`))) : null,
+        inc.relations.map(e => el("div", { class: "result", onclick: () => { gc.select({ kind: "edge", id: e.id }); openDrawer({ kind: "edge", id: e.id }); } },
+          triple(e.source_name, e.type, e.target_name, e.source_label, e.target_label)))) : null,
       el("h3", {}, `Evidence (${d.evidence.length})`),
-      d.evidence.length ? d.evidence.map(ev => renderEvidence(ev, d.surfaces)) : el("div", { class: "muted small" }, "No evidence recorded."),
+      d.evidence.length ? d.evidence.slice(0, 60).map(ev => renderEvidence(ev, d.surfaces)) : el("div", { class: "muted small" }, "No evidence recorded."),
+      d.evidence.length > 60 ? el("div", { class: "muted small" }, `${d.evidence.length - 60} more evidence records not shown`) : null,
       d.history && d.history.length ? el("div", { class: "stack", style: { gap: "4px" } }, el("h3", {}, "Change history"),
         d.history.slice().reverse().map(h => el("div", { class: "small" }, el("span", { class: "mono muted" }, h.ts.replace("T", " ").replace("Z", "")), " · ",
           el("b", {}, h.op), " · ", h.author, h.message ? el("div", { class: "muted" }, h.message) : null))) : null);
   } catch (e) {
     body.replaceChildren(el("div", { class: "muted" }, e.message));
   }
+}
+
+async function clusterDrawer(id, body) {
+  const p = filterParams();
+  p.set("id", id);
+  const c = await api(`/api/cluster?${p}`);
+  $("#drawer-title").textContent = `Group of ${fmtN(c.size)}`;
+  fill(body,
+    el("div", { class: "row wrap" },
+      el("button", { type: "button", class: "primary small", onclick: () => expand(id) }, "Open group"),
+      c.path.length ? el("button", { type: "button", class: "small", onclick: () => collapse(c.path[c.path.length - 1].id) }, "Fold parent group") : null),
+    el("div", { class: "small" }, el("b", {}, c.name)),
+    c.path.length ? el("div", { class: "tiny muted" }, "inside: ", c.path.map(x => x.name).join(" › ")) : null,
+    el("div", { class: "chips" }, Object.entries(c.labels).map(([l, n]) => el("span", { class: "row", style: { gap: "3px" } }, clsBadge(l), el("span", { class: "tiny muted" }, fmtN(n))))),
+    c.internal_edges ? el("div", { class: "stack", style: { gap: "4px" } }, el("h3", {}, `Relations inside (${fmtN(c.internal_edges)})`),
+      el("div", { class: "chips" }, c.internal_predicates.map(([pr, n]) => el("span", { class: "chip" }, `${pr} ${n}`)))) : null,
+    c.children.length ? el("div", { class: "stack", style: { gap: "4px" } }, el("h3", {}, `Sub-groups (${c.children.length})`),
+      c.children.map(k => el("div", { class: "result small", onclick: () => { expanded.add(id); expand(k.id); } }, el("b", {}, k.name), el("span", { class: "muted" }, ` · ${fmtN(k.size)}`)))) : null,
+    el("h3", {}, c.members.length < c.size ? `Members (top ${c.members.length} of ${fmtN(c.size)})` : `Members (${c.size})`),
+    el("div", { class: "stack", style: { gap: "2px" } }, c.members.map(m => el("div", { class: "row small" }, entityButton(m.id, m.name, m.label),
+      el("span", { class: "spacer" }), el("span", { class: "mono tiny muted" }, m.degree)))));
+}
+
+async function linkDrawer(id, body) {
+  const e = gc.edgeById.get(id);
+  if (!e) { body.replaceChildren(el("div", { class: "muted" }, "This link is no longer on the canvas.")); return; }
+  const p = filterParams();
+  p.set("a", e.source);
+  p.set("b", e.target);
+  const r = await api(`/api/link?${p}`);
+  $("#drawer-title").textContent = `${fmtN(r.total)} relations`;
+  fill(body,
+    el("div", { class: "small" }, el("b", {}, e.s.label), el("span", { class: "muted" }, "  ⇄  "), el("b", {}, e.t.label)),
+    el("div", { class: "chips" }, r.by_predicate.map(([pr, n]) => el("span", { class: "chip" }, `${pr} ${n}`))),
+    r.relations.map(x => el("div", { class: "result", onclick: () => { openDrawer({ kind: "edge", id: x.id }); } }, triple(x.source_name, x.type, x.target_name))),
+    r.relations.length < r.total ? el("div", { class: "muted small" }, `${fmtN(r.total - r.relations.length)} more not listed`) : null);
 }
 
 function closeDrawer() {
@@ -288,12 +452,15 @@ $("#mode").addEventListener("click", (e) => {
   document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x === b));
   if (lastSearch) runSearch(lastSearch);
 });
-$("#clear-search").addEventListener("click", () => { lastSearch = null; $("#q").value = ""; $("#results").innerHTML = ""; gc.setHighlight({}); });
+$("#clear-search").addEventListener("click", () => {
+  lastSearch = null; $("#q").value = ""; $("#results").innerHTML = ""; gc.setHighlight({});
+  if (reveal.length) { reveal = []; reload(); }
+});
 $("#colorby").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   colorBy = b.dataset.c;
   document.querySelectorAll("#colorby button").forEach(x => x.classList.toggle("on", x === b));
-  gc.setColor(nodeColor); renderLegend();
+  gc.setColor(nodeColor, classColor); renderLegend();
 });
 $("#layout-mode").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
@@ -308,7 +475,33 @@ $("#edge-labels").addEventListener("click", (e) => {
   e.currentTarget.classList.toggle("ghost", !on);
   gc.setEdgeLabels(on);
 });
-$("#superseded").addEventListener("change", () => loadGraph());
+$("#f-q").addEventListener("input", debounce(() => { filters.q = $("#f-q").value.trim(); refilter(); }, 300));
+$("#f-nbrs").addEventListener("change", (e) => { filters.nbrs = e.target.checked; if (filters.q) refilter(); });
+$("#f-isolated").addEventListener("change", (e) => { filters.hideIsolated = e.target.checked; refilter(); });
+$("#f-doc").addEventListener("change", (e) => { filters.doc = e.target.value; refilter(); });
+$("#f-conf").addEventListener("input", (e) => { $("#f-conf-v").textContent = Number(e.target.value).toFixed(2); });
+$("#f-conf").addEventListener("change", (e) => { filters.minConf = Number(e.target.value); refilter(); });
+$("#reset-filters").addEventListener("click", () => {
+  Object.assign(filters, { q: "", nbrs: false, doc: "", minConf: 0, hideIsolated: false });
+  hiddenLabels.clear(); hiddenPreds.clear(); hiddenMods.clear();
+  $("#f-q").value = ""; $("#f-nbrs").checked = false; $("#f-isolated").checked = false; $("#f-doc").value = ""; $("#f-conf").value = "0";
+  $("#f-conf-v").textContent = "0.00";
+  refilter();
+});
+$("#labels-all").addEventListener("click", () => { hiddenLabels.clear(); refilter(); });
+$("#labels-none").addEventListener("click", () => { view.labels.forEach(l => hiddenLabels.add(l)); refilter(); });
+$("#preds-all").addEventListener("click", () => { hiddenPreds.clear(); refilter(); });
+$("#preds-none").addEventListener("click", () => { view.predicates.forEach(([p]) => hiddenPreds.add(p)); refilter(); });
+$("#pred-q").addEventListener("input", () => view && renderPreds());
+$("#budget").addEventListener("input", (e) => { $("#budget-v").textContent = e.target.value; });
+$("#budget").addEventListener("change", (e) => { budget = Number(e.target.value); reload(); });
+$("#collapse-all").addEventListener("click", () => {
+  expanded.clear();
+  (view ? view.open : []).forEach(id => collapsed.add(id));
+  reveal = [];
+  reload();
+});
+$("#superseded").addEventListener("change", () => refilter());
 $("#play").addEventListener("click", togglePlay);
 $("#zoom-in").addEventListener("click", () => gc.zoom(1.25));
 $("#zoom-out").addEventListener("click", () => gc.zoom(0.8));
@@ -321,10 +514,11 @@ $("#export-modal").addEventListener("click", (e) => { if (e.target.id === "expor
 $("#run-export").addEventListener("click", runExport);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { $("#export-modal").classList.add("hidden"); closeDrawer(); closePopover(); }
-  if (e.key === "/" && document.activeElement?.tagName !== "INPUT") { e.preventDefault(); $("#q").focus(); }
+  if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) { e.preventDefault(); $("#q").focus(); }
 });
 
 // Deep links: /explorer?layout=radial|clusters&labels=1&as_of=<instant>&superseded=1&select=<node id>&q=<question>&mode=ppr
+//             &filter=<name text>&doc=<doc id>&hide=<Class,Class>&budget=<n>
 async function applyDeepLink() {
   const qp = new URLSearchParams(location.search);
   const layout = qp.get("layout");
@@ -334,7 +528,7 @@ async function applyDeepLink() {
   }
   if (qp.get("labels") === "1") $("#edge-labels").click();
   const select = qp.get("select");
-  if (select && gc.byId.has(select)) { gc.select({ kind: "node", id: select }); openDrawer({ kind: "node", id: select }); }
+  if (select) await revealAndSelect(select);
   if (qp.get("mode") === "ppr") document.querySelector('#mode button[data-mode="ppr"]').click();
   if (qp.get("q")) { $("#q").value = qp.get("q"); runSearch(qp.get("q")); }
 }
@@ -343,9 +537,13 @@ initTopbar("explorer").then(async () => {
   const qp = new URLSearchParams(location.search);
   if (qp.get("as_of")) asOf = qp.get("as_of");
   if (qp.get("superseded") === "1") $("#superseded").checked = true;
+  if (qp.get("filter")) { filters.q = qp.get("filter"); $("#f-q").value = filters.q; }
+  if (qp.get("doc")) filters.doc = qp.get("doc");
+  if (qp.get("hide")) qp.get("hide").split(",").filter(Boolean).forEach(l => hiddenLabels.add(l));
+  if (qp.get("budget")) { budget = Math.max(50, Math.min(1500, Number(qp.get("budget")) || 150)); $("#budget").value = budget; $("#budget-v").textContent = budget; }
   loadHealth();
   try {
-    await loadGraph();
+    await loadView();
     await applyDeepLink();
   } catch (e) {
     $("#graph").replaceWith(el("div", { class: "empty" }, el("h2", {}, "No committed graph yet"), el("p", {}, e.message),

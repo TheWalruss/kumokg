@@ -60,6 +60,19 @@ refreshes over SSE.
 highlight, label/community colours), search with PPR path highlighting, time-travel slider over `valid_from`/`valid_to`
 breakpoints, provenance drawer, live SSE badge, health bar and one-click export of all 10 targets.
 
+The Explorer never loads the whole graph. `/api/view` applies the filters (class, predicate, name text with optional
+neighbours, source document, minimum confidence, modality, unconnected) on the server and, when more entities match
+than the detail budget (default 150 items), folds them into a deterministic Louvain cluster tree (leaves of at most 60
+entities). Groups open on double-click, on zoom, or by themselves as a filter narrows the match; relations between
+folded groups are drawn as counted links. Deep links: `/explorer?select=<id>&filter=<text>&doc=<doc_id>&hide=Page`.
+
+`/analyzer` shows the graph as server-paged tables (entities, relations, predicates) with a field filter
+(`class:Person pred:DENIES src:hermes doc:asclepius conf>=0.8 -class:Page`) and a Datalog query console
+(`core/kbquery.py`): class and predicate goals, `PRED+(X, Y)` transitive closure, `edge/3,4`, `not`, comparisons and
+recursive rules, evaluated deterministically with no LLM. Gate 1 lists every source with its size, chunks, entities,
+relations and evidence references; a node property whose value is the source's file name (for example `source_file`)
+links the file to its edition, work, authors and translations.
+
 ## MCP server
 
 ```

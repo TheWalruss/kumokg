@@ -23,7 +23,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 from core.ir import Workspace, read_json, utcnow_iso, write_json
 
 ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets" / "studio"
-PAGES = {"/gate1": "ontology-review.html", "/gate2": "edge-review.html", "/explorer": "explorer.html"}
+PAGES = {"/gate1": "ontology-review.html", "/gate2": "edge-review.html", "/explorer": "explorer.html",
+         "/analyzer": "analyzer.html"}
 MAX_BODY = 8 * 1024 * 1024
 
 
@@ -42,6 +43,67 @@ class StudioState:
         self._doctor_cache: tuple[str, dict] | None = None
         self.events_sent = 0
         self.client_log: list[dict[str, Any]] = []
+        self._cache_lock = threading.Lock()
+        self._cache_key: tuple | None = None
+        self._kb = None
+        self._gi = None
+        self._vctx = None
+
+    # One read model per graph version, shared by all requests: parsing graph.json and rebuilding indexes per
+    # request does not scale. The key covers every file the indexes read.
+    def _files_key(self) -> tuple:
+        ws = self.ws
+        out = []
+        for p in (ws.graph_path, ws.ontology_approved_path, ws.ontology_draft_path, ws.manifest_path, ws.chunks_path):
+            try:
+                st = p.stat()
+                out.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
+    def _ensure(self) -> None:
+        key = self._files_key()
+        if key == self._cache_key and self._kb is not None:
+            return
+        with self._cache_lock:
+            key = self._files_key()
+            if key == self._cache_key and self._kb is not None:
+                return
+            if not self.ws.graph_path.exists():
+                raise FileNotFoundError("no committed graph yet: review at Gate 2, then `kumokg commit`")
+            from core.kbindex import KBIndex
+            from core.retrieval import GraphIndex
+            from core.verifier import VerifyContext
+
+            graph = self.ws.load_graph()
+            ont = self.ws.load_ontology(True)
+            kb = KBIndex(self.ws, graph=graph, ontology=ont)
+            self._gi = GraphIndex(self.ws, graph=graph, ontology=ont)
+            self._vctx = VerifyContext(self.ws)
+            self._kb = kb
+            self._cache_key = key
+
+    def kb(self):
+        self._ensure()
+        return self._kb
+
+    def gi(self):
+        self._ensure()
+        return self._gi
+
+    def vctx(self):
+        self._ensure()
+        return self._vctx
+
+    def warm(self) -> None:
+        """Build the read model and the default cluster tree in the background, so the first page load is quick."""
+        def run() -> None:
+            try:
+                self.kb().view({})
+            except Exception:
+                pass
+        threading.Thread(target=run, name="kumokg-studio-warm", daemon=True).start()
 
     def broadcast(self, event: dict[str, Any]) -> int:
         event = {"ts": utcnow_iso(), **event}
@@ -182,6 +244,13 @@ def active_sources(ws: Workspace, audit: dict[str, Any]) -> list[dict[str, Any]]
     return sorted(groups.values(), key=lambda g: (-g["files"], g["kind"]))
 
 
+def qs_limit(path: str, key: str, default: int) -> int:
+    try:
+        return int(parse_qs(urlparse(path).query).get(key, [default])[-1])
+    except ValueError:
+        return default
+
+
 def entity_surfaces(ont, nodes: dict[str, Any], node_id: str | None, name: str, extra: Any = ()) -> list[str]:
     """Every surface form an entity may take in a quote (canonical, graph aliases, alias rules, raw claim names)."""
     from core.ir import normalize_name
@@ -286,7 +355,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/status": self.api_status, "/api/ontology": self.api_ontology, "/api/candidates": self.api_candidates,
                 "/api/graph": self.api_graph, "/api/doctor": self.api_doctor, "/api/search": self.api_search,
                 "/api/adapters": self.api_adapters, "/api/communities": self.api_communities, "/api/history": self.api_history,
-                "/api/client-log": self.api_client_log_get,
+                "/api/client-log": self.api_client_log_get, "/api/view": self.api_view, "/api/cluster": self.api_cluster,
+                "/api/link": self.api_link, "/api/sources": self.api_sources, "/api/table": self.api_table,
             }
             if path in api:
                 return api[path](qs)
@@ -318,7 +388,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, f"invalid JSON body: {exc}")
         routes = {"/api/ontology/approve": self.api_approve, "/api/edges/decide": self.api_decide,
                   "/api/export": self.api_export, "/api/notify": self.api_notify,
-                  "/api/contradictions/resolve": self.api_resolve_contradiction, "/api/client-log": self.api_client_log_post}
+                  "/api/contradictions/resolve": self.api_resolve_contradiction, "/api/client-log": self.api_client_log_post,
+                  "/api/query": self.api_query}
         if path not in routes:
             return self._error(404, f"no route {path}")
         try:
@@ -554,9 +625,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "proposal": out})
 
     def api_graph(self, qs: dict) -> None:
-        from core.retrieval import GraphIndex
-
-        gi = GraphIndex(self.state.ws)
+        gi = self.state.gi()
         view = gi.view(as_of=qs.get("as_of") or None, include_superseded=qs.get("include_superseded") in ("1", "true"))
         self.state.last_hash = self.state.last_hash or view["graph_hash"]
         self._json({"ok": True, **view})
@@ -583,16 +652,16 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("missing q")
         res = query(self.state.ws, q, mode=qs.get("mode", "local"), hops=int(qs.get("hops", 2)),
                     as_of=qs.get("as_of") or None, max_tokens=int(qs.get("max_tokens", 1500)), fmt="json")
+        kb = self.state.kb()
+        ids = {n for p in res.get("paths") or [] for n in p} | {n["id"] for n in res.get("nodes", [])}
+        res["names"] = {n: kb.name(n) for n in ids}
         self._json({"ok": True, **res})
 
     def api_evidence(self, item_id: str) -> None:
-        from core.retrieval import GraphIndex
-        from core.verifier import VerifyContext
-
         ws = self.state.ws
-        gi = GraphIndex(ws)
+        gi = self.state.gi()
         info = gi.evidence_for(item_id)
-        ctx = VerifyContext(ws)
+        ctx = self.state.vctx()
         info["evidence"] = [enrich_evidence(ws, {k: v for k, v in e.items() if k not in ("source_name", "citation", "context", "media_url")}, ctx, gi.docs)
                             | {"citation": e.get("citation")} for e in info["evidence"]]
         ont = ws.load_ontology(True)
@@ -601,15 +670,54 @@ class Handler(BaseHTTPRequestHandler):
                                 "target": entity_surfaces(ont, gi.nodes, info["target"], info["target_name"])}
         else:
             info["surfaces"] = {"source": entity_surfaces(ont, gi.nodes, info["id"], info["name"]), "target": []}
+            info["incident"] = self.state.kb().incident(item_id, limit=int(qs_limit(self.path, "relations", 200)))
         from core.patcher import history
 
         info["history"] = history(ws, item_id, limit=20)
         self._json({"ok": True, **info})
 
     def api_communities(self, qs: dict) -> None:
-        from core.retrieval import GraphIndex
+        self._json({"ok": True, "communities": self.state.gi().communities(qs.get("as_of") or None)})
 
-        self._json({"ok": True, "communities": GraphIndex(self.state.ws).communities(qs.get("as_of") or None)})
+    # scalable read model -------------------------------------------------------------------
+    def api_view(self, qs: dict) -> None:
+        """Filtered, budgeted Explorer view: clusters fold what does not fit (see core.kbindex)."""
+        from core.kbindex import _csv
+
+        kb = self.state.kb()
+        view = kb.view(qs, expanded=_csv(qs.get("expanded")), collapsed=_csv(qs.get("collapsed")),
+                       reveal=_csv(qs.get("reveal")), budget=int(qs.get("budget") or 150))
+        self.state.last_hash = self.state.last_hash or view["graph_hash"]
+        self._json({"ok": True, **view})
+
+    def api_cluster(self, qs: dict) -> None:
+        self._json({"ok": True, **self.state.kb().cluster(qs, qs["id"], limit=int(qs.get("limit", 200)))})
+
+    def api_link(self, qs: dict) -> None:
+        self._json({"ok": True, **self.state.kb().link(qs, qs["a"], qs["b"], limit=int(qs.get("limit", 100)))})
+
+    def api_sources(self, qs: dict) -> None:
+        """Per-source sizes and graph yield (entities, relations, evidence references) plus linked bibliography."""
+        ws = self.state.ws
+        if ws.graph_path.exists():
+            rows = self.state.kb().source_stats()
+        else:
+            from collections import Counter
+
+            audit = {f.get("doc_id"): f for f in (read_json(ws.audit_path, {}) or {}).get("files", []) if f.get("doc_id")}
+            chunks = Counter(c.doc_id for c in ws.load_chunks().values()) if ws.chunks_path.exists() else Counter()
+            rows = [{"doc_id": s.doc_id, "name": s.name, "path": s.path, "rel_path": s.rel_path, "ext": s.ext,
+                     "modality": s.modality, "size_bytes": s.size_bytes, "status": s.status,
+                     "pages": int(((audit.get(s.doc_id) or {}).get("details") or {}).get("page_count") or 0),
+                     "chunks": chunks.get(s.doc_id, 0), "entities": None, "relations": None, "references": None,
+                     "bibliography": {"nodes": [], "triples": [], "summaries": []}, "top_entities": {}}
+                    for s in ws.load_manifest().sources]
+        self._json({"ok": True, "sources": rows, "graph": ws.graph_path.exists()})
+
+    def api_table(self, qs: dict) -> None:
+        res = self.state.kb().table(qs.get("kind", "entities"), qs.get("filter", ""), qs.get("sort") or None,
+                                    qs.get("desc") in ("1", "true"), int(qs.get("offset", 0)), int(qs.get("limit", 50)))
+        self._json({"ok": True, **res})
 
     def api_history(self, qs: dict) -> None:
         from core.patcher import history
@@ -622,6 +730,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "adapters": load_registry()})
 
     # POST APIs -------------------------------------------------------------------------
+    def api_query(self, body: dict) -> None:
+        """Read-only Datalog query (core.kbquery); POST only because programs can be long."""
+        from core.kbquery import QueryError, run_query
+
+        try:
+            res = run_query(self.state.kb(), str(body.get("text", "")), limit=int(body.get("limit", 200)))
+        except QueryError as exc:
+            return self._json({"ok": False, "error": str(exc)}, 400)
+        self._json({"ok": True, **res})
+
     def api_approve(self, body: dict) -> None:
         from core.structured_compiler import approve_ontology
 
@@ -716,6 +834,8 @@ class StudioServer:
         if self._watch:
             self._watcher = threading.Thread(target=self._watch_graph, daemon=True)
             self._watcher.start()
+            if self.state.ws.graph_path.exists():
+                self.state.warm()
         return self
 
     def _watch_graph(self) -> None:
@@ -731,6 +851,7 @@ class StudioServer:
                 g = read_json(path, {}) or {}
                 self.state.broadcast({"type": "graph_changed", "reason": "watch",
                                       "graph_hash": (g.get("meta") or {}).get("content_hash")})
+                self.state.warm()
 
     def wait(self, timeout: float | None = None) -> dict[str, Any]:
         """Block until the gate completes (blocking mode) or until interrupted."""

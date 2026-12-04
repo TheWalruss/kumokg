@@ -14,6 +14,10 @@ let fingerprint = null;
 let editRel = -1;
 let editAlias = -1;
 const selectedTerms = new Set();
+let sources = null;
+let sourcesNote = "";
+const srcSort = { key: "name", desc: false };
+const openSources = new Set();
 
 const toPred = (s) => (s || "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase();
 const toClass = (s) => (s || "").split(/[^A-Za-z0-9]+/).filter(Boolean).map(p => p[0].toUpperCase() + p.slice(1)).join("");
@@ -132,6 +136,109 @@ function renderAudit() {
         x.detail ? el("div", { class: "tiny muted" }, x.detail) : null)))) }, `${excluded.length} excluded (details)`) : null);
 }
 
+// ------------------------------------------------------------------------------------------ sources table
+const fmtBytes = (n) => n === null || n === undefined ? "–" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB`
+  : `${(n / 1048576).toFixed(n < 10485760 ? 2 : 1)} MB`;
+const fmtN = (n) => n === null || n === undefined ? "–" : Number(n).toLocaleString();
+const entLink = (r) => el("a", { href: `/explorer?select=${encodeURIComponent(r.id)}`, title: `${r.label} · ${r.id}` }, r.name);
+
+async function loadSources() {
+  try {
+    const r = await api("/api/sources");
+    sources = r.sources;
+    sourcesNote = r.graph ? "" : "no committed graph yet: entity, relation and reference counts appear after the first commit";
+  } catch (e) {
+    sources = [];
+    sourcesNote = e.message;
+  }
+  renderSources();
+  renderJump();
+}
+
+function bibText(s) {
+  const b = s.bibliography || {};
+  return [...(b.nodes || []).map(n => n.name), ...(b.triples || []).flatMap(t => [t.source.name, t.target.name]),
+    ...Object.values(s.top_entities || {}).flat().map(x => x.name)].join(" ");
+}
+
+function bibLine(t) {
+  return el("div", { class: "bib-line" }, entLink(t.source), el("span", { class: "pred" }, t.type), entLink(t.target));
+}
+
+function bibCell(s, full = false) {
+  const b = s.bibliography || {};
+  const triples = (b.triples || []).slice().sort((x, y) => x.hop - y.hop);
+  if (triples.length || (b.nodes || []).length) {
+    const shown = full ? triples : triples.slice(0, 3);
+    return el("div", { class: "stack", style: { gap: "3px" } },
+      el("div", { class: "chips" }, (b.nodes || []).map(n => el("span", { class: "row", style: { gap: "4px" } }, entLink(n), clsBadge(n.label)))),
+      shown.map(bibLine),
+      !full && triples.length > shown.length ? el("span", { class: "tiny muted" }, `+${triples.length - shown.length} more`) : null,
+      full ? (b.summaries || []).map(x => el("div", { class: "tiny muted" },
+        x.dir === "in" ? `${fmtN(x.count)} ${x.label} nodes ${x.type} → ${x.node.name}` : `${x.node.name} ${x.type} → ${fmtN(x.count)} ${x.label} nodes`)) : null);
+  }
+  const top = s.top_entities || {};
+  const pick = ["Work", "Person"].flatMap(k => (top[k] || []).slice(0, 2));
+  if (!pick.length) return el("span", { class: "muted small" }, s.entities === null ? "–" : "no linked work");
+  return el("div", { class: "small" }, el("span", { class: "muted" }, "most cited: "),
+    pick.map((x, i) => [i ? ", " : "", entLink(x)]));
+}
+
+function renderSources() {
+  const table = $("#files");
+  if (!table) return;
+  const cols = [["name", "Source"], ["ext", "Kind"], ["size_bytes", "Size"], ["pages", "Pages"], ["chunks", "Chunks"],
+    ["entities", "Entities"], ["relations", "Relations"], ["references", "References"], [null, "Work · author · editions · translations"]];
+  table.tHead.replaceChildren(el("tr", {}, cols.map(([k, label]) => el("th", {
+    class: k ? "sortable" + (srcSort.key === k ? (srcSort.desc ? " desc" : " asc") : "") : null,
+    onclick: k ? () => { srcSort.desc = srcSort.key === k ? !srcSort.desc : k !== "name" && k !== "ext"; srcSort.key = k; renderSources(); } : null,
+  }, label))));
+  const body = table.tBodies[0];
+  if (!sources) { body.replaceChildren(el("tr", {}, el("td", { colspan: 9, class: "muted" }, "Loading sources…"))); return; }
+  const q = ($("#files-q").value || "").toLowerCase().trim();
+  const rows = sources.filter(s => !q || `${s.name} ${s.rel_path} ${bibText(s)}`.toLowerCase().includes(q));
+  const k = srcSort.key;
+  rows.sort((a, b) => {
+    const x = a[k], y = b[k];
+    const c = typeof x === "number" || typeof y === "number" ? (x || 0) - (y || 0) : String(x || "").localeCompare(String(y || ""));
+    return srcSort.desc ? -c : c;
+  });
+  const tot = (key) => sources.reduce((acc, s) => acc + (s[key] || 0), 0);
+  $("#files-count").textContent = sources.length
+    ? `${rows.length === sources.length ? sources.length : `${rows.length} of ${sources.length}`} files · ${fmtBytes(tot("size_bytes"))}`
+      + (sources.some(s => s.entities !== null) ? ` · ${fmtN(tot("references"))} references` : "") + (sourcesNote ? ` · ${sourcesNote}` : "")
+    : sourcesNote;
+  const out = [];
+  for (const s of rows) {
+    const open = openSources.has(s.doc_id);
+    const status = s.status === "usable" ? null : el("span", { class: "tag warn" }, s.status.replace(/_/g, " "));
+    out.push(el("tr", { class: "view" + (open ? " editing" : ""), onclick: (e) => {
+      if (e.target.closest("a")) return;
+      open ? openSources.delete(s.doc_id) : openSources.add(s.doc_id); renderSources(); } },
+      el("td", {}, el("div", { class: "row", style: { gap: "6px" } }, el("b", {}, s.name), status),
+        el("div", { class: "mono tiny muted", title: s.path }, s.rel_path !== s.name ? s.rel_path : s.path)),
+      el("td", {}, el("span", { class: "chip" }, (s.ext || "").replace(/^\./, "").toUpperCase() || s.modality)),
+      el("td", { class: "num" }, fmtBytes(s.size_bytes)), el("td", { class: "num" }, s.pages ? fmtN(s.pages) : "–"),
+      el("td", { class: "num" }, fmtN(s.chunks)), el("td", { class: "num" }, fmtN(s.entities)),
+      el("td", { class: "num" }, fmtN(s.relations)), el("td", { class: "num" }, fmtN(s.references)),
+      el("td", { class: "bib" }, bibCell(s))));
+    if (open) {
+      const top = Object.entries(s.top_entities || {});
+      out.push(el("tr", { class: "detail" }, el("td", { colspan: 9 }, el("div", { class: "src-detail" },
+        el("dl", { class: "kv" }, el("dt", {}, "location"), el("dd", { class: "mono small" }, s.path),
+          el("dt", {}, "doc id"), el("dd", { class: "mono small" }, s.doc_id),
+          el("dt", {}, "modality"), el("dd", {}, `${s.modality} · ${s.status}`)),
+        el("div", {}, el("h3", {}, "Bibliography"), bibCell(s, true)),
+        top.length ? el("div", {}, el("h3", {}, "Most cited in this source"), el("dl", { class: "kv" }, top.map(([lab, xs]) =>
+          [el("dt", {}, clsBadge(lab)), el("dd", { class: "small" }, xs.map((x, i) => [i ? ", " : "", entLink(x), el("span", { class: "muted tiny" }, ` ${x.refs}`)]))]))) : null,
+        s.entities ? el("div", { class: "row" },
+          el("a", { class: "btn small", href: `/analyzer?tab=relations&filter=${encodeURIComponent(`doc:"${s.name}"`)}` }, "Relations in Analyzer"),
+          el("a", { class: "btn small", href: `/explorer?doc=${encodeURIComponent(s.doc_id)}` }, "Show in Explorer")) : null))));
+    }
+  }
+  body.replaceChildren(...(out.length ? out : [el("tr", {}, el("td", { colspan: 9, class: "muted" }, "No sources match."))]));
+}
+
 // Trivial self-aliases are hidden by default, so every alias count on the page uses the same "shown (total)" figures.
 function aliasCounts() {
   const total = ont.alias_rules.length;
@@ -152,7 +259,8 @@ function syncAliasCounts() {
 
 function renderJump() {
   const nav = $("#jump");
-  const secs = [["sec-classes", "Classes", ont.entity_classes.length], ["sec-relations", "Relations", ont.relations.length]];
+  const secs = [["sec-files", "Sources", sources ? sources.length : "…"], ["sec-classes", "Classes", ont.entity_classes.length],
+    ["sec-relations", "Relations", ont.relations.length]];
   if (ont.structured_mappings.length) secs.push(["sec-mappings", "Mappings", ont.structured_mappings.length]);
   secs.push(["sec-aliases", "Aliases", aliasCounts().shown], ["sec-terms", "Discovered", visibleTerms().length]);
   nav.replaceChildren(...secs.map(([id, label, n]) => el("a", { href: `#${id}`, "data-sec": id,
@@ -359,7 +467,7 @@ function render() {
   $("#closed-world").checked = !!ont.closed_world;
   $("#namespace").value = ont.namespace;
   $("#prefix").value = ont.prefix;
-  renderAudit(); renderClasses(); renderRelations(); renderMappings(); fillAliasClassFilter(); renderAliases(); renderTerms(); renderJump(); renderCTA();
+  renderAudit(); renderSources(); renderClasses(); renderRelations(); renderMappings(); fillAliasClassFilter(); renderAliases(); renderTerms(); renderJump(); renderCTA();
 }
 
 async function load() {
@@ -376,6 +484,7 @@ async function load() {
   fingerprint = data.approved_fingerprint;
   setClasses(classNames());
   render();
+  loadSources();
   clientLog("gate1", "render", { stats: { classes: ont.entity_classes.length, relations: ont.relations.length } });
   const obs = new IntersectionObserver((entries) => {
     for (const en of entries) if (en.isIntersecting) document.querySelectorAll("#jump a").forEach(a => a.classList.toggle("on", a.dataset.sec === en.target.id));
@@ -387,6 +496,7 @@ $("#closed-world").addEventListener("change", (e) => { ont.closed_world = e.targ
 $("#namespace").addEventListener("change", (e) => { ont.namespace = e.target.value.trim(); changed(); });
 $("#prefix").addEventListener("change", (e) => { ont.prefix = e.target.value.trim(); changed(); });
 $("#show-cues").addEventListener("change", renderRelations);
+$("#files-q").addEventListener("input", renderSources);
 $("#show-trivial").addEventListener("change", renderAliases);
 $("#alias-q").addEventListener("input", renderAliases);
 $("#alias-class").addEventListener("change", renderAliases);

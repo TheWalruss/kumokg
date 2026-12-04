@@ -14,6 +14,7 @@
       <a href="/gate1" data-page="gate1">Gate 1 · Ontology</a>
       <a href="/gate2" data-page="gate2">Gate 2 · Edge review</a>
       <a href="/explorer" data-page="explorer">Explorer</a>
+      <a href="/analyzer" data-page="analyzer">Analyzer</a>
     </nav>
     <span class="ws-chip" id="ws-chip">workspace</span>
     <span class="spacer"></span>
@@ -40,17 +41,45 @@
         <div id="results" class="stack"></div>
       </section>
       <section>
-        <div class="row"><h3>Colour by</h3><span class="spacer"></span>
-          <div class="toggle" id="colorby"><button type="button" data-c="label" class="on">Class</button><button type="button" data-c="community">Community</button></div>
+        <div class="row"><h3>Filter</h3><span class="spacer"></span>
+          <button type="button" class="ghost small" id="reset-filters">Reset</button></div>
+        <input type="search" id="f-q" placeholder="Entities whose name contains…" aria-label="Filter entities by name">
+        <div class="row wrap small">
+          <label class="check" title="Also show the direct neighbours of matching entities"><input type="checkbox" id="f-nbrs"> with neighbours</label>
+          <label class="check" title="Hide entities without any visible relation"><input type="checkbox" id="f-isolated"> hide unconnected</label>
         </div>
+        <select id="f-doc" aria-label="Only evidence from this source"><option value="">All sources</option></select>
+        <label class="small row" for="f-conf"><span class="muted">min. confidence</span>
+          <input type="range" id="f-conf" min="0" max="1" step="0.05" value="0" style="flex:1"><span class="mono" id="f-conf-v">0.00</span></label>
+      </section>
+      <section>
+        <div class="row"><h3>Classes</h3><span class="spacer"></span>
+          <div class="toggle" id="colorby"><button type="button" data-c="label" class="on">Class</button><button type="button" data-c="community">Group</button></div>
+        </div>
+        <div class="row small"><button type="button" class="linkish" id="labels-all">all</button><button type="button" class="linkish" id="labels-none">none</button></div>
         <div id="labels" class="stack" style="gap:5px"></div>
+      </section>
+      <section>
+        <div class="row"><h3>Relations</h3><span class="spacer"></span><span class="tiny muted" id="pred-count"></span></div>
+        <div class="row"><input type="search" id="pred-q" placeholder="Find a predicate" style="flex:1" aria-label="Find a predicate">
+          <button type="button" class="linkish small" id="preds-all">all</button><button type="button" class="linkish small" id="preds-none">none</button></div>
+        <div id="preds" class="stack pred-list" style="gap:3px"></div>
       </section>
       <section>
         <h3>Evidence modality</h3>
         <div id="modalities" class="row wrap"></div>
       </section>
+      <section>
+        <div class="row"><h3>Detail</h3><span class="spacer"></span><span class="mono small" id="budget-v">150</span></div>
+        <input type="range" id="budget" min="50" max="1500" step="50" value="150" aria-label="Most items drawn at once">
+        <div class="row wrap small">
+          <label class="check" title="Zooming in on a group opens it; zooming far out folds it again"><input type="checkbox" id="zoom-expand" checked> open groups on zoom</label>
+          <button type="button" class="ghost small" id="collapse-all">Fold all</button>
+        </div>
+      </section>
       <section class="small muted">
-        <div>Hover a node to focus its neighbourhood · click to pin and open provenance · drag to move · wheel to zoom · double-click background to fit.</div>
+        <div>Groups (rings show their class mix) fold entities that do not fit the detail budget. Double-click or zoom into a group to open it; filters open groups automatically as fewer entities match.
+          Hover to focus a neighbourhood · click for provenance · drag to move · wheel to zoom · double-click the background to fit.</div>
       </section>
     </aside>
 
@@ -67,8 +96,11 @@
         <button type="button" class="small ghost" id="edge-labels" aria-pressed="false">Edge labels</button>
       </div>
 
+      <div class="float top-right" aria-live="polite">
+        <span class="mono small muted" id="counts" style="padding:0 6px">loading…</span>
+      </div>
+
       <div class="float bottom-right" role="toolbar" aria-label="Zoom">
-        <span class="mono small muted" id="counts" style="padding:0 6px">0 nodes · 0 edges</span>
         <button type="button" class="small ghost icon" id="zoom-out" aria-label="Zoom out">−</button>
         <button type="button" class="small ghost icon" id="zoom-in" aria-label="Zoom in">+</button>
       </div>

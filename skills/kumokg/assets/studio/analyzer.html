@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Analyzer — KumoKG Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>KumoKG <small>Studio</small></div>
+    <nav class="nav" aria-label="Studio pages">
+      <a href="/gate1" data-page="gate1">Gate 1 · Ontology</a>
+      <a href="/gate2" data-page="gate2">Gate 2 · Edge review</a>
+      <a href="/explorer" data-page="explorer">Explorer</a>
+      <a href="/analyzer" data-page="analyzer">Analyzer</a>
+    </nav>
+    <span class="ws-chip" id="ws-chip">workspace</span>
+    <span class="spacer"></span>
+    <span class="badge" id="sse"></span>
+  </header>
+
+  <div class="subbar">
+    <div class="subbar-inner">
+      <h1>Analyzer</h1>
+      <div class="toggle" id="tabs" role="tablist" aria-label="Table">
+        <button type="button" role="tab" data-tab="entities" class="on">Entities</button>
+        <button type="button" role="tab" data-tab="relations">Relations</button>
+        <button type="button" role="tab" data-tab="predicates">Predicates</button>
+        <button type="button" role="tab" data-tab="query">Query</button>
+      </div>
+      <form id="filter-form" class="row" style="flex:1; min-width:260px">
+        <input type="search" id="filter" class="mono" style="flex:1" autocomplete="off" spellcheck="false"
+               placeholder="Filter: words, class:Person, pred:DENIES, src:hermes, doc:asclepius, conf>=0.8, -class:Page   ( / )" aria-label="Filter">
+        <button type="button" class="ghost small icon" id="filter-help" aria-label="Filter syntax" title="Filter syntax">?</button>
+      </form>
+    </div>
+  </div>
+
+  <main class="analyzer">
+    <section class="panel table-panel" id="table-panel">
+      <div class="panel-head">
+        <span class="small muted" id="table-count">…</span>
+        <div class="chips" id="facets"></div>
+        <span class="spacer"></span>
+        <select id="page-size" aria-label="Rows per page"><option>50</option><option>100</option><option>200</option></select>
+        <button type="button" class="small" id="prev" aria-label="Previous page">←</button>
+        <button type="button" class="small" id="next" aria-label="Next page">→</button>
+      </div>
+      <div class="scroll-x"><table class="read compact" id="table"><thead></thead><tbody></tbody></table></div>
+    </section>
+
+    <section class="panel hidden" id="query-panel">
+      <div class="panel-body stack">
+        <div class="row wrap" style="align-items:flex-start">
+          <textarea id="query" class="mono" rows="6" spellcheck="false" style="flex:1; min-width:320px"
+                    aria-label="Query" placeholder='?- Person(X), AUTHORED(X, W), DENIES(W, C).'></textarea>
+          <div class="stack" style="gap:6px; width:250px">
+            <button type="button" class="primary" id="run">Run <kbd>Ctrl</kbd><kbd>Enter</kbd></button>
+            <select id="examples" aria-label="Examples"><option value="">Examples…</option></select>
+            <label class="small muted row" for="qlimit">rows <input id="qlimit" type="number" value="200" min="1" max="5000" style="width:90px"></label>
+          </div>
+        </div>
+        <details class="small" id="grammar">
+          <summary>Query language</summary>
+          <div class="grammar">
+            <p>A Datalog-style language: a query is a comma-separated list of goals (all must hold). Variables start with an
+              upper-case letter or <code>_</code>; <code>_</code> alone matches anything. A quoted string in an entity position names an
+              entity by id, name or alias.</p>
+            <table class="read compact">
+              <tbody>
+                <tr><td class="mono">Person(X)</td><td>X is an entity of an ontology class</td></tr>
+                <tr><td class="mono">AFFIRMS(X, Y)</td><td>an active edge X → Y with that predicate</td></tr>
+                <tr><td class="mono">PART_OF+(X, Y)</td><td>the predicate followed transitively (one or more steps)</td></tr>
+                <tr><td class="mono">edge(X, P, Y) · edge(E, X, P, Y)</td><td>any edge, binding predicate P and edge id E</td></tr>
+                <tr><td class="mono">node(X) · label(X, L) · name(X, N) · alias(X, A)</td><td>entity facts</td></tr>
+                <tr><td class="mono">prop(X, K, V) · degree(X, D)</td><td>properties and active degree</td></tr>
+                <tr><td class="mono">confidence(E, C) · quote(E, Q) · doc(I, D)</td><td>edge confidence, evidence quotes, source documents</td></tr>
+                <tr><td class="mono">contains(X, "text")</td><td>case-insensitive substring of a name, alias or value</td></tr>
+                <tr><td class="mono">not G · X != Y · C &gt;= 0.8</td><td>negation as failure and comparisons (= != &lt; &gt; &lt;= &gt;=)</td></tr>
+                <tr><td class="mono">head(X, Y) :- body.</td><td>a rule; rules may be recursive and are used like any goal</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+        <div class="row small muted" id="query-status"></div>
+      </div>
+      <div class="scroll-x"><table class="read compact" id="results"><thead></thead><tbody></tbody></table></div>
+    </section>
+
+    <aside class="panel detail-panel" id="detail" aria-label="Details">
+      <div class="panel-head"><h2 id="detail-title">Details</h2><span class="spacer"></span>
+        <button type="button" class="ghost small" id="close-detail" aria-label="Close details">✕</button></div>
+      <div class="drawer-body" id="detail-body"><div class="muted small">Select a row to see its relations and evidence.</div></div>
+    </aside>
+  </main>
+  <script type="module" src="/assets/analyzer.js"></script>
+</body>
+</html>
