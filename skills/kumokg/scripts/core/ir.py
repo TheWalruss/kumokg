@@ -356,6 +356,10 @@ class EntityClass(BaseModel):
     # Token-overlap entity resolution ("Voss" -> "Elena Voss"). Turn off for classes of ideas or terms, where a
     # shorter name is usually a different entity ("Love" vs "Spirit of Love"); exact names and aliases still merge.
     fuzzy_merge: bool = True
+    # The name of a new entity of this class must occur in its source text (core/attest.py). An extractor that names
+    # a concept in its own vocabulary ("Doctrine of Signatures" where the text says "signatures") sends the claim to
+    # Gate 2 review instead of auto-approval. Names curated in the ontology (alias rules, seed terms) are exempt.
+    attested_names: bool = False
 
 
 class RelationRule(BaseModel):
@@ -378,6 +382,10 @@ class AliasRule(BaseModel):
     canonical: str
     aliases: list[str] = Field(default_factory=list)
     entity_class: str | None = None
+    # Names that do not come from the sources (a modern or scholarly label, such as "Doctrine of Signatures" for the
+    # texts' "signatures"). They resolve to the canonical entity and are searchable, but the graph keeps them apart
+    # from the textual aliases, in the node property `editorial_names`.
+    editorial: list[str] = Field(default_factory=list)
 
 
 class FieldRelation(BaseModel):

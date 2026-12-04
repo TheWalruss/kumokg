@@ -30,6 +30,17 @@ Rules for a good draft:
 - `cue_phrases` are lowercase verbs/phrases that appear between the two mentions ("works at"); `inverse_cue_phrases`
   appear when the target is mentioned first ("led by").
 - Alias rules map short forms to canonical names before entity resolution.
+- `fuzzy_merge: false` on a class of ideas or terms keeps a shorter name apart from a longer one ("Love" vs "Spirit
+  of Love"); exact names and aliases still merge.
+- `attested_names: true` on a class requires the name of each new entity to occur in its own evidence text
+  (`core/attest.py` folds early-modern spelling, inflection and line-break hyphens, but not vocabulary). A claim whose
+  entity the extractor named in its own words ("Doctrine of Signatures" where the text says "signatures") goes to
+  Gate 2 review with the reason "name not found in the source text", and `verify` lists such names in
+  `unattested_names`. Entities already in the graph or curated in the ontology are exempt.
+- An alias rule's `editorial` list holds names that are not from the sources, such as a modern scholarly label:
+  `{"canonical": "Signatures", "entity_class": "Concept", "editorial": ["Doctrine of Signatures"]}`. They resolve to
+  the canonical entity and are searchable, but the node keeps them in the property `editorial_names`, apart from the
+  textual `aliases`.
 
 `propose-ontology` merges your draft with structured-source mapping proposals, attaches up to 3 verbatim grounded
 examples per class and lists `discovered_terms`. Structured mappings look like:

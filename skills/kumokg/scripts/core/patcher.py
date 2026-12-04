@@ -156,6 +156,17 @@ def _merge_evidence(target: list, extra: list, cap: int | None = None) -> int:
     return added
 
 
+def apply_editorial_names(ont: Any, nodes: dict[str, Node]) -> None:
+    """Ontology alias rules may list editorial names (labels that are not from the sources). Keep them on the node,
+    apart from its textual aliases, so they stay searchable without passing as the texts' words."""
+    for a in ont.alias_rules:
+        if not a.editorial or not a.entity_class:
+            continue
+        n = nodes.get(make_node_id(a.entity_class, a.canonical))
+        if n is not None:
+            n.properties["editorial_names"] = sorted(set(a.editorial))
+
+
 def commit(ws: Workspace, by: str = "gate2") -> dict[str, Any]:
     ws.require()
     ont = ws.require_ontology()
@@ -239,6 +250,7 @@ def commit(ws: Workspace, by: str = "gate2") -> dict[str, Any]:
                               properties={"origin": ",".join(p.get("extractors", [])), "proposal_id": p["proposal_id"],
                                           "sources": len(p.get("docs", []))})
             stats["edges_added"] += 1
+    apply_editorial_names(ont, nodes)
     graph.nodes = list(nodes.values())
     graph.edges = list(edges.values())
     if ontology_changed:

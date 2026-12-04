@@ -23,6 +23,7 @@ from .ir import (
     Candidate, EntityRef, Graph, GraphStore, Ontology, Workspace, evidence_key, evidence_text, make_node_id,
     normalize_name, normalize_text, read_json, sha256_file, sha256_text, stable_json, utcnow_iso, write_json,
 )
+from .attest import attested
 from .modality_router import (
     cell_source, extract_pages, load_notebook, load_semistructured, parse_markdown_note, read_table, resolve_pointer,
     split_text,
@@ -270,7 +271,7 @@ class EntityResolver:
         for a in ont.alias_rules:
             label = a.entity_class or self._label_for(a.canonical)
             if label:
-                self.register(label, a.canonical, a.aliases)
+                self.register(label, a.canonical, [*a.aliases, *a.editorial])
         for m in (cal or {}).get("alias_merges", []):
             label = m.get("label") or self._label_for(m["canonical"])
             if label:
@@ -488,6 +489,10 @@ def verify(ws: Workspace, threshold: float | None = None) -> dict[str, Any]:
     for c in cands:
         if c.kind == "node" and c.extractor == "structured" and c.subject.label:
             resolver.register(c.subject.label, c.subject.name, c.aliases)
+    # entities known before this run (graph, curated ontology names, catalogue rows) are exempt from the name check
+    known_ids = {make_node_id(lbl, canon) for lbl, names in resolver.by_label.items() for canon in set(names.values())}
+    attest_classes = {c.name for c in ont.entity_classes if c.attested_names}
+    mentions: dict[str, dict[str, Any]] = {}
     pred_fix = {(p["from"], p.get("source_class"), p.get("target_class")): p["to"] for p in cal["predicate_corrections"]}
     flips = {(d["predicate"], d["source_class"], d["target_class"]) for d in cal["direction_corrections"]}
     negatives = {(normalize_name(n["subject"]), n["predicate"], normalize_name(n["object"])) for n in cal["negative_examples"]}
@@ -539,6 +544,12 @@ def verify(ws: Workspace, threshold: float | None = None) -> dict[str, Any]:
                 entry["example_quote"] = evidence_text(good[0][0])[:240]
         evid = [ev for ev, _ in good]
         docs = sorted({ev.doc_id for ev in evid})
+        if attest_classes and verdict != "rejected":
+            for ref, r in ((c.subject, subj), (c.object, obj)):
+                if r and r["id"] and r["label"] in attest_classes and r["id"] not in known_ids:
+                    m = mentions.setdefault(r["id"], {"name": r["name"], "names": {r["name"]}, "chunks": set()})
+                    m["names"].add(display_name(ref.name))
+                    m["chunks"].update(ev.chunk_id for ev in evid if getattr(ev, "kind", "") == "text")
         modalities = sorted({ev.kind for ev in evid})
         if c.kind == "edge" and obj:
             if subj["id"] is None or obj["id"] is None:
@@ -684,6 +695,11 @@ def verify(ws: Workspace, threshold: float | None = None) -> dict[str, Any]:
                            for v in vals],
                 "modalities": sorted({m for v in vals for m in v["modalities"]})})
     in_conflict = {v["ref"] for c in contradictions for v in c["values"]}
+    unattested: dict[str, str] = {}
+    for nid, m in mentions.items():
+        texts = [ctx.chunks[cid].text for cid in m["chunks"] if cid in ctx.chunks]
+        if texts and not attested(sorted(m["names"]), texts):
+            unattested[nid] = m["name"]
     # buckets --------------------------------------------------------------------------------
     for g in proposals:
         why = list(g["reasons"])
@@ -717,6 +733,10 @@ def verify(ws: Workspace, threshold: float | None = None) -> dict[str, Any]:
             if g["source"]["id"] and g["source"]["id"] == g["target"]["id"]:
                 bucket = "review"
                 why.append("self-loop: subject and object resolve to the same entity")
+            for end in ("source", "target"):
+                if g[end]["id"] in unattested:
+                    bucket = "review"
+                    why.append(f"name not found in the source text: {unattested[g[end]['id']]}")
         g["bucket"] = bucket
         g["status"] = "quarantined" if bucket == "quarantine" else "pending"
         g["reasons"] = sorted(set(why))
@@ -750,6 +770,7 @@ def verify(ws: Workspace, threshold: float | None = None) -> dict[str, Any]:
             "node_proposals": len(node_props), "attribute_claims": len(attr_claims),
             "schema_extensions": len(ext_index), "contradictions": len(contradictions),
             "ambiguous_entities": len(resolver.ambiguous),
+            "unattested_names": len(unattested),
         },
         "candidates": results,
         "proposals": proposals,
@@ -757,6 +778,7 @@ def verify(ws: Workspace, threshold: float | None = None) -> dict[str, Any]:
         "attribute_claims": attr_claims,
         "proposed_schema_extensions": sorted(ext_index.values(), key=lambda e: -e["count"]),
         "entity_resolution": {"merges": resolver.merges, "ambiguous_pairs": resolver.ambiguous},
+        "unattested_names": [{"id": k, "name": v} for k, v in sorted(unattested.items())],
         "contradictions": contradictions,
     }
     write_json(ws.verify_path, report)

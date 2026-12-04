@@ -83,6 +83,11 @@ class ClusterTree:
         return out
 
 
+
+def alt_names(n: Node) -> list[str]:
+    """Textual aliases, then editorial names (labels not from the sources), for lookup and search."""
+    return [*n.aliases, *(n.properties.get("editorial_names") or [])]
+
 class KBIndex:
     def __init__(self, ws: Workspace, graph: Graph | None = None, ontology: Ontology | None = None):
         self.ws = ws
@@ -100,7 +105,7 @@ class KBIndex:
         for e in self.edges:
             self.out[e.source_id].append(e)
             self.inc[e.target_id].append(e)
-        self.search_text = {nid: fold(" | ".join([n.canonical_name, *n.aliases])) for nid, n in self.nodes.items()}
+        self.search_text = {nid: fold(" | ".join([n.canonical_name, *alt_names(n)])) for nid, n in self.nodes.items()}
         self.degree: Counter = Counter()
         for e in self.edges:
             if e.active_at(None):
@@ -152,7 +157,7 @@ class KBIndex:
         exact = [nid for nid, n in self.nodes.items() if fold(n.canonical_name) == key]
         if exact:
             return sorted(exact)
-        return sorted(nid for nid, n in self.nodes.items() if any(fold(a) == key for a in n.aliases))
+        return sorted(nid for nid, n in self.nodes.items() if any(fold(a) == key for a in alt_names(n)))
 
     def edge_dict(self, e: Edge, as_of: str | None = None) -> dict[str, Any]:
         return {"id": e.id, "source": e.source_id, "target": e.target_id, "type": e.type, "status": e.status,
@@ -580,11 +585,12 @@ class KBIndex:
         scored = []
         for nid, n in self.nodes.items():
             name = fold(n.canonical_name)
-            aliases = [fold(a) for a in n.aliases]
+            alts = alt_names(n)
+            aliases = [fold(a) for a in alts]
             if name == key:
                 rank, via = 0, None
             elif key in aliases:
-                rank, via = 1, n.aliases[aliases.index(key)]
+                rank, via = 1, alts[aliases.index(key)]
             elif name.startswith(key):
                 rank, via = 2, None
             elif any(w.startswith(key) for w in name.split()):
@@ -592,7 +598,7 @@ class KBIndex:
             elif key in name:
                 rank, via = 4, None
             elif any(key in a for a in aliases):
-                rank, via = 5, next(a for a, f in zip(n.aliases, aliases) if key in f)
+                rank, via = 5, next(a for a, f in zip(alts, aliases) if key in f)
             else:
                 continue
             scored.append((rank, -self.degree.get(nid, 0), len(name), nid, via))
