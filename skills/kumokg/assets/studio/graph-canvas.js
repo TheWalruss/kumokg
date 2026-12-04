@@ -182,6 +182,9 @@ export class GraphCanvas {
     this.hover = null;
     this.selected = null;
     this.highlight = { nodes: new Set(), edges: new Set(), path: new Set() };
+    this.rings = [];       // circles drawn around groups: [{ id, name, strong }]
+    this.follow = null;    // { match, until }: keep a set of items in frame while the layout spreads them out
+    this.insetRight = 0;   // width of a panel covering the right edge; fitTo frames within the rest
     this.edgeLabels = false;
     this.egoLabelMax = 12;  // a focused hub with more incident edges lists predicates in the drawer, not on the canvas
     this.labelBudget = 450; // most label candidates considered per frame
@@ -309,6 +312,74 @@ export class GraphCanvas {
   setEdgeLabels(on) { this.edgeLabels = !!on; this.draw(); }
   select(item) { this.selected = item; this.draw(); }
 
+  // ------------------------------------------------------------------ groups
+  // Members of a group on the canvas: the group's own item if it is folded, otherwise every item inside it.
+  groupMembers(id) { return this.nodes.filter(n => n.id === id || (n.path || []).includes(id)); }
+
+  setRings(rings) {
+    const before = this.rings.map(r => r.id).join("|");
+    this.rings = (rings || []).filter(Boolean);
+    // the layout gathers each circled group into a disc (see _tick), so a new circle needs a few more ticks
+    if (this.layout === "force" && this.rings.length && this.rings.map(r => r.id).join("|") !== before) this.reheat(0.35);
+    else this.draw();
+  }
+
+  ringGeom(id) {
+    const ms = this.groupMembers(id).filter(n => this.visible(n));
+    if (!ms.length) return null;
+    let x = 0, y = 0;
+    for (const n of ms) { x += n.x; y += n.y; }
+    x /= ms.length; y /= ms.length;
+    let r = 0;
+    for (const n of ms) r = Math.max(r, Math.hypot(n.x - x, n.y - y) + this._r(n));
+    return { x, y, r: r + 14 / Math.sqrt(this.view.k), members: ms };
+  }
+
+  // The view that frames `nodes` (the same arithmetic as fit()).
+  _frame(nodes, pad = 70, maxK = 1.8) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const n of nodes) {
+      x0 = Math.min(x0, n.x - Math.max(n.r, n.tw / 2 + 10)); x1 = Math.max(x1, n.x + Math.max(n.r, n.tw / 2 + 10));
+      y0 = Math.min(y0, n.y - n.r - 20); y1 = Math.max(y1, n.y + n.r + 26);
+    }
+    const w = this.w - Math.min(this.insetRight, this.w * 0.6);
+    const k = Math.min(maxK, Math.max(0.05, Math.min((w - pad * 2) / Math.max(1, x1 - x0), (this.h - pad * 2 - 60) / Math.max(1, y1 - y0))));
+    return { k, x: w / 2 - ((x0 + x1) / 2) * k, y: (this.h - 50) / 2 - ((y0 + y1) / 2) * k };
+  }
+
+  // Zoom to the items `match` selects and keep them framed for `ms` while the force layout settles, easing the view
+  // instead of jumping. Any pan, zoom or drag by the user stops the follow.
+  // With `ring`, the frame is that group's circle plus a margin of its surroundings.
+  fitTo(match, { ms = 2600, pad = 80, ring = null } = {}) {
+    if (!this.nodes.some(match) || this.w <= 1) return;
+    if (this.instant) { this.view = this._followFrame({ match, pad, ring }); this.draw(); this.onViewChange(this.view, { fit: true }); return; }
+    this.follow = { match, pad, ring, until: performance.now() + ms };
+    if (!this.running) { this.running = true; requestAnimationFrame(() => this._loop()); }
+  }
+
+  _followFrame(f) {
+    const g = f.ring ? this.ringGeom(f.ring) : null;
+    if (!g) return this._frame(this.nodes.filter(f.match), f.pad);
+    const m = g.r * 0.35 + 40;  // context around the circle, and room for its name above it
+    const box = [{ x: g.x - g.r - m, y: g.y - g.r - m - 20 }, { x: g.x + g.r + m, y: g.y + g.r + m }];
+    return this._frame(box.map(p => ({ ...p, r: 0, tw: 0 })), f.pad, 1.4);
+  }
+
+  _stepFollow() {
+    const f = this.follow;
+    if (!f) return false;
+    const ms = this.nodes.filter(f.match);
+    if (!ms.length || performance.now() > f.until) {
+      this.follow = null;
+      this.onViewChange(this.view, { fit: true });
+      return false;
+    }
+    const t = this._followFrame(f);
+    const v = this.view;
+    v.x += (t.x - v.x) * 0.16; v.y += (t.y - v.y) * 0.16; v.k += (t.k - v.k) * 0.16;
+    return true;
+  }
+
   focus(id, zoom = null) {
     const n = this.byId.get(id);
     if (!n) return;
@@ -372,6 +443,7 @@ export class GraphCanvas {
       for (let i = 0; i < steps; i++) this._tick();
       moving = this.alpha > 0.004;
     }
+    if (this._stepFollow()) moving = true;
     this.draw();
     if (moving || this.drag) requestAnimationFrame(() => this._loop());
     else this.running = false;
@@ -435,6 +507,27 @@ export class GraphCanvas {
       if (n.community === undefined || n.community < 0) continue;
       const c = cent.get(n.community) || { x: 0, y: 0, n: 0 };
       c.x += n.x; c.y += n.y; c.n += 1; cent.set(n.community, c);
+    }
+    // a circled group stays together: its members are drawn into a disc and other items are pushed out of it
+    for (const ring of this.rings) {
+      const inside = (n) => n.id === ring.id || (n.path || []).includes(ring.id);
+      const mem = vis.filter(inside);
+      if (mem.length < 2) continue;
+      let cx = 0, cy = 0;
+      for (const n of mem) { cx += n.x; cy += n.y; }
+      cx /= mem.length; cy /= mem.length;
+      const R = 70 + 46 * Math.sqrt(mem.length);
+      const s = Math.max(a, 0.08);
+      for (const n of vis) {
+        const dx = n.x - cx, dy = n.y - cy, d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+        if (inside(n)) {
+          const f = (d > R ? 0.06 * (d - R) : 0) + 0.012 * d;
+          n.vx -= (dx / d) * f * s; n.vy -= (dy / d) * f * s;
+        } else if (d < R + n.r + 30) {
+          const f = 0.08 * (R + n.r + 30 - d);
+          n.vx += (dx / d) * f * s; n.vy += (dy / d) * f * s;
+        }
+      }
     }
     // aspect-aware gravity: wide canvases get a wide layout instead of a circle in the middle
     const gx = 0.0035 * (this.w > 1 && this.h > 1 ? Math.min(1, (this.h / this.w) * 0.9) : 1);
@@ -539,6 +632,7 @@ export class GraphCanvas {
   _bind() {
     const c = this.canvas;
     c.addEventListener("pointerdown", (ev) => {
+      this.follow = null;
       c.setPointerCapture(ev.pointerId);
       const n = this._hitNode(ev.offsetX, ev.offsetY);
       this.drag = n ? { node: n, moved: false, sx: ev.offsetX, sy: ev.offsetY } : { pan: true, moved: false, sx: ev.offsetX, sy: ev.offsetY, vx: this.view.x, vy: this.view.y };
@@ -582,7 +676,7 @@ export class GraphCanvas {
       if (n && n.kind === "cluster") this.onActivate(this._sel(n));
       else if (n) { n.fixed = false; this.reheat(0.3); } else this.fit();
     });
-    c.addEventListener("wheel", (ev) => { ev.preventDefault(); this.zoom(Math.exp(-ev.deltaY * 0.0015), ev.offsetX, ev.offsetY); }, { passive: false });
+    c.addEventListener("wheel", (ev) => { ev.preventDefault(); this.follow = null; this.zoom(Math.exp(-ev.deltaY * 0.0015), ev.offsetX, ev.offsetY); }, { passive: false });
   }
 
   labelStats() {
@@ -639,6 +733,44 @@ export class GraphCanvas {
       for (const r of this.targets.radii) { ctx.beginPath(); ctx.arc(hub.x, hub.y, r, 0, Math.PI * 2); ctx.stroke(); }
       ctx.setLineDash([]);
     }
+    // group rings: the opened group (solid, name on top) and a highlighted sub-group (dashed, name below; none when the
+    // sub-group is one folded disc that carries its own label)
+    for (const ring of this.rings) {
+      const g = this.ringGeom(ring.id);
+      if (!g) continue;
+      const col = ring.strong ? C.accent : C.violet;
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, g.r, 0, Math.PI * 2);
+      ctx.globalAlpha = ring.strong ? 0.05 : 0.07;
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.globalAlpha = ring.strong ? 0.8 : 0.85;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = (ring.strong ? 2 : 1.8) / k;
+      ctx.setLineDash(ring.strong ? [] : [7 / k, 4 / k]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (ring.name && !(g.members.length === 1 && g.members[0].id === ring.id)) {
+        const fs = 12 / k;
+        ctx.font = `600 ${fs}px ${C.sans}`;
+        const text = ring.name.length > 60 ? ring.name.slice(0, 58) + "…" : ring.name;
+        const tw = ctx.measureText(text).width;
+        const px = 7 / k, ph = fs + 8 / k, ly = ring.strong ? g.y - g.r - ph / 2 : g.y + g.r + ph / 2;
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = C.panel;
+        ctx.fillRect(g.x - tw / 2 - px, ly - ph / 2, tw + px * 2, ph);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1 / k;
+        ctx.strokeRect(g.x - tw / 2 - px, ly - ph / 2, tw + px * 2, ph);
+        ctx.fillStyle = col;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, g.x, ly);
+        ctx.textAlign = "start";
+        ctx.textBaseline = "alphabetic";
+      }
+    }
+    ctx.globalAlpha = 1;
     const edgeLabelCands = [];
     for (const e of this.edges) {
       if (!this.visible(e.s) || !this.visible(e.t)) continue;

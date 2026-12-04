@@ -61,10 +61,53 @@ highlight, label/community colours), search with PPR path highlighting, time-tra
 breakpoints, provenance drawer, live SSE badge, health bar and one-click export of all 10 targets.
 
 The Explorer never loads the whole graph. `/api/view` applies the filters (class, predicate, name text with optional
-neighbours, source document, minimum confidence, modality, unconnected) on the server and, when more entities match
+neighbours, source document, minimum confidence, modality, and connected / only connected / only unconnected, where
+unconnected means no relation left after the other filters) on the server and, when more entities match
 than the detail budget (default 150 items), folds them into a deterministic Louvain cluster tree (leaves of at most 60
 entities). Groups open on double-click, on zoom, or by themselves as a filter narrows the match; relations between
-folded groups are drawn as counted links. Deep links: `/explorer?select=<id>&filter=<text>&doc=<doc_id>&hide=Page`.
+folded groups are drawn as counted links. Deep links: `/explorer?select=<id>&filter=<text>&doc=<doc_id>&hide=Page&isolated=only`.
+
+### How the Explorer groups entities
+
+Grouping is structural and deterministic: the same graph and filters always give the same groups, and no LLM is
+involved (`KBIndex.build_tree`).
+
+1. **Weighted graph.** Every relation that passes the filters links its two entities with weight
+   `max(0.05, confidence)`; parallel relations add up. Direction and predicate do not matter.
+2. **Split.** A set of entities is split into its connected components. A component larger than 60 entities is cut
+   into communities with Louvain modularity (fixed seed 42): sets of entities with more relations among themselves
+   than to the rest. Entities without a relation inside the set go into one group per class, named "Unconnected
+   <Class>". If Louvain finds no structure, the split falls back to class, then to equal slices by degree.
+3. **Recurse.** Each part is split again until it has at most 60 entities (the leaves), up to 12 levels deep. A group
+   has at most 30 sub-groups: the largest 29 are kept and the rest go into an "Other groups (n)" or "Small groups (n)"
+   bucket.
+4. **Names.** A group is named after its three best-connected entities, for example "Lead · Iron · Lusus Serius".
+   Entities known only from tables (pages, catalogue rows) are ranked last, because they are hubs by construction. The
+   name is a label for the cluster, not a claim from the texts. Ids are paths (`c6`, then `c6.1`, …), and the
+   drawer shows where a group sits ("inside: …").
+5. **What is drawn.** If all matching entities fit the detail budget (the Detail slider, 50–1,500 items, default
+   150), they are drawn without groups. Otherwise the canvas starts from the top-level groups and opens groups while
+   the item count stays within the budget: groups of at most 4 entities first, then the largest. Groups you open stay
+   open; groups you fold stay folded, except on the way to a selected entity. Relations between a group and anything
+   outside it are drawn as one link labelled with their count.
+6. **Filters regroup.** A filter changes the set of entities and relations, so the tree is rebuilt for it and group
+   ids change. A selected entity survives the change: after the filter is cleared it stays selected, with its own
+   leaf group open and circled around it.
+
+On the canvas a ring of class colours around a group disc shows its class mix, and the number is its entity count.
+**Open group** (or a double-click) opens a group in place, draws a solid circle around its contents, gathers them into
+that circle and zooms to it, with some of the surrounding graph still in view. Clicking a sub-group in the drawer
+circles it with a dashed line and selects it, or highlights its members if it is already open. Its **Open** button
+opens it instead.
+
+### Time travel
+
+The bar at the bottom of the canvas shows the graph as it was at a chosen moment. Relations can carry `valid_from`
+and `valid_to`, the period a fact holds, and the slider steps through the distinct dates found in them ("change
+points"). At a date only the relations valid then are drawn (`as_of` on `/api/view`); ▶ plays through the change
+points. The **superseded** switch also draws relations that a later fact replaced or a correction retracted, as dashed
+violet lines. A graph whose
+relations carry no dates shows "0 change points", and time travel changes nothing.
 
 `/analyzer` shows the graph as server-paged tables (entities, relations, predicates) with a field filter
 (`class:Person pred:DENIES src:hermes doc:asclepius conf>=0.8 -class:Page`) and a Datalog query console

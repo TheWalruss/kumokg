@@ -19,7 +19,7 @@ let playTimer = null;
 let reported = false;
 let ticket = 0;
 
-const filters = { q: "", nbrs: false, doc: "", minConf: 0, hideIsolated: false };
+const filters = { q: "", nbrs: false, doc: "", minConf: 0, isolated: "" };
 const hiddenLabels = new Set();
 const hiddenPreds = new Set();
 const hiddenMods = new Set();
@@ -27,6 +27,8 @@ const expanded = new Set();
 const collapsed = new Set();
 let reveal = [];
 let budget = 150;
+let ring = null;     // the group opened last: { id, name }, drawn as a solid circle
+let subRing = null;  // a sub-group picked in the group drawer, drawn dashed
 
 // replaceChildren() stringifies arrays and nulls ("[object HTMLDivElement]", "null"); flatten and skip empties like el() does.
 const fill = (node, ...children) => node.replaceChildren(...children.flat(Infinity).filter(c => c !== undefined && c !== null && c !== false));
@@ -35,7 +37,7 @@ const fmtN = (n) => Number(n || 0).toLocaleString();
 const reducedMotion = new URLSearchParams(location.search).has("snapshot") || matchMedia("(prefers-reduced-motion: reduce)").matches;
 const gc = new GraphCanvas($("#graph"), {
   onSelect: (s) => openDrawer(s), instant: reducedMotion,
-  onActivate: (s) => { if (s.kind === "cluster") expand(s.id); },
+  onActivate: (s) => { if (s.kind === "cluster") openGroup(s.id); },
   onViewChange: (v, how) => onZoom(how || {}),
 });
 
@@ -57,7 +59,7 @@ function filterParams() {
   if (filters.q && filters.nbrs) p.set("nbrs", "1");
   if (filters.doc) p.set("doc", filters.doc);
   if (filters.minConf > 0) p.set("min_conf", String(filters.minConf));
-  if (filters.hideIsolated) p.set("hide_isolated", "1");
+  if (filters.isolated) p.set("isolated", filters.isolated);
   if (hiddenLabels.size) p.set("hide_classes", [...hiddenLabels].join(","));
   if (hiddenMods.size) p.set("hide_mods", [...hiddenMods].join(","));
   if (hiddenPreds.size && view) {
@@ -103,23 +105,87 @@ const reloadGraph = debounce(() => { loadView().catch(showError); loadHealth(); 
 
 function showError(e) { toast(e.message, true); }
 
-// Filters change the folding, so group ids from the previous view no longer apply.
-function refilter() {
-  expanded.clear();
-  collapsed.clear();
-  reload();
+function applyRings() {
+  gc.setRings([ring && { ...ring, strong: true }, subRing && { ...subRing, strong: false }]);
 }
 
-function expand(id) {
+const inGroup = (id) => (n) => n.id === id || (n.path || []).includes(id);
+
+// Filters change the folding, so group ids from the previous view no longer apply. A selected entity keeps its place:
+// it is revealed in the new view (its groups open), framed with the group that holds it, and stays selected.
+function refilter() {
+  const sel = gc.selected && gc.selected.kind === "node" ? gc.selected.id : null;
+  expanded.clear();
+  collapsed.clear();
+  ring = subRing = null;
+  applyRings();
+  if (sel) reveal = [...new Set([...reveal, sel])];
+  reloadKeeping(sel);
+}
+
+const reloadKeeping = debounce(async (sel) => {
+  try {
+    await loadView();
+    if (!sel || !gc.byId.has(sel)) return;
+    const grp = (gc.byId.get(sel).path || []).at(-1);
+    gc.select({ kind: "node", id: sel });
+    if (grp) {
+      ring = { id: grp, name: "" };
+      applyRings();
+      gc.fitTo(inGroup(grp), { ring: grp });
+      groupName(grp).then(name => { if (ring && ring.id === grp) { ring.name = name; applyRings(); } });
+    } else {
+      gc.focus(sel);
+    }
+  } catch (e) { showError(e); }
+}, 200);
+
+async function groupName(id) {
+  const n = gc.byId.get(id);
+  if (n && n.name) return n.name;
+  const p = filterParams();
+  p.set("id", id);
+  try { return (await api(`/api/cluster?${p}`)).name; } catch { return ""; }
+}
+
+// Open a group: show its contents in place, circle them, and zoom to the circle.
+async function openGroup(id, name = null) {
+  name = name || (gc.byId.get(id) || {}).name || await groupName(id);
   expanded.add(id);
   collapsed.delete(id);
-  reload();
+  ring = { id, name };
+  subRing = null;
+  await loadView().catch(showError);
+  applyRings();
+  gc.fitTo(inGroup(id), { ring: id });
+}
+
+// Point at a sub-group of a group without opening it: open the parent if needed, then circle and select the
+// sub-group (or, if it is already open, circle its members).
+async function highlightSubgroup(parent, kid, row) {
+  if (!gc.nodes.some(inGroup(kid.id))) await openGroup(parent.id, parent.name);
+  subRing = { id: kid.id, name: kid.name };
+  applyRings();
+  document.querySelectorAll("#drawer-body .result.on").forEach(x => x.classList.remove("on"));
+  if (row) row.classList.add("on");
+  if (gc.byId.has(kid.id)) {
+    gc.select({ kind: "cluster", id: kid.id });
+    gc.setHighlight({});
+  } else {
+    gc.select(null);
+    gc.setHighlight({ nodes: gc.groupMembers(kid.id).map(n => n.id) });
+  }
+  const g = gc.ringGeom(kid.id);
+  if (g && !g.members.every(n => gc.onScreen(n, -20))) gc.fitTo(inGroup(ring ? ring.id : kid.id), { ring: ring ? ring.id : kid.id });
 }
 
 function collapse(id) {
   collapsed.add(id);
   expanded.delete(id);
   for (const x of [...expanded]) if (x.startsWith(id + ".")) expanded.delete(x);
+  if (ring && (ring.id === id || ring.id.startsWith(id + "."))) ring = null;
+  if (subRing && (subRing.id === id || subRing.id.startsWith(id + "."))) subRing = null;
+  applyRings();
   reload();
 }
 
@@ -316,6 +382,7 @@ async function openDrawer(sel) {
   const drawer = $("#drawer");
   drawer.classList.add("open");
   drawer.setAttribute("aria-hidden", "false");
+  gc.insetRight = drawer.offsetWidth;  // zooming to a group frames it in the part of the canvas the drawer leaves free
   const body = $("#drawer-body");
   body.replaceChildren(el("div", { class: "muted" }, "Loading…"));
   try {
@@ -368,7 +435,15 @@ async function clusterDrawer(id, body) {
   $("#drawer-title").textContent = `Group of ${fmtN(c.size)}`;
   fill(body,
     el("div", { class: "row wrap" },
-      el("button", { type: "button", class: "primary small", onclick: () => expand(id) }, "Open group"),
+      el("button", { type: "button", class: "primary small", onclick: async (ev) => {
+        const b = ev.currentTarget;
+        if (gc.nodes.some(n => (n.path || []).includes(id))) {
+          ring = { id, name: c.name }; subRing = null; applyRings(); gc.fitTo(inGroup(id), { ring: id });
+        } else {
+          await openGroup(id, c.name);
+          b.textContent = "Zoom to group";
+        }
+      } }, gc.nodes.some(n => (n.path || []).includes(id)) ? "Zoom to group" : "Open group"),
       c.path.length ? el("button", { type: "button", class: "small", onclick: () => collapse(c.path[c.path.length - 1].id) }, "Fold parent group") : null),
     el("div", { class: "small" }, el("b", {}, c.name)),
     c.path.length ? el("div", { class: "tiny muted" }, "inside: ", c.path.map(x => x.name).join(" › ")) : null,
@@ -376,7 +451,14 @@ async function clusterDrawer(id, body) {
     c.internal_edges ? el("div", { class: "stack", style: { gap: "4px" } }, el("h3", {}, `Relations inside (${fmtN(c.internal_edges)})`),
       el("div", { class: "chips" }, c.internal_predicates.map(([pr, n]) => el("span", { class: "chip" }, `${pr} ${n}`)))) : null,
     c.children.length ? el("div", { class: "stack", style: { gap: "4px" } }, el("h3", {}, `Sub-groups (${c.children.length})`),
-      c.children.map(k => el("div", { class: "result small", onclick: () => { expanded.add(id); expand(k.id); } }, el("b", {}, k.name), el("span", { class: "muted" }, ` · ${fmtN(k.size)}`)))) : null,
+      el("div", { class: "tiny muted" }, "Click a sub-group to circle it on the canvas."),
+      c.children.map(k => {
+        const row = el("div", { class: "result small row", onclick: () => highlightSubgroup({ id, name: c.name }, k, row) },
+          el("b", {}, k.name), el("span", { class: "muted" }, ` · ${fmtN(k.size)}`), el("span", { class: "spacer" }),
+          el("button", { type: "button", class: "ghost small", title: "Open this sub-group",
+            onclick: (ev) => { ev.stopPropagation(); openGroup(k.id, k.name); } }, "Open"));
+        return row;
+      })) : null,
     el("h3", {}, c.members.length < c.size ? `Members (top ${c.members.length} of ${fmtN(c.size)})` : `Members (${c.size})`),
     el("div", { class: "stack", style: { gap: "2px" } }, c.members.map(m => el("div", { class: "row small" }, entityButton(m.id, m.name, m.label),
       el("span", { class: "spacer" }), el("span", { class: "mono tiny muted" }, m.degree)))));
@@ -400,7 +482,9 @@ async function linkDrawer(id, body) {
 function closeDrawer() {
   $("#drawer").classList.remove("open");
   $("#drawer").setAttribute("aria-hidden", "true");
+  gc.insetRight = 0;
   gc.select(null);
+  if (subRing) { subRing = null; applyRings(); gc.setHighlight({}); }
 }
 
 // ------------------------------------------------------------------------------------------ export
@@ -455,7 +539,9 @@ $("#mode").addEventListener("click", (e) => {
 });
 $("#clear-search").addEventListener("click", () => {
   lastSearch = null; $("#q").value = ""; $("#results").innerHTML = ""; gc.setHighlight({});
-  if (reveal.length) { reveal = []; reload(); }
+  const sel = gc.selected && gc.selected.kind === "node" ? gc.selected.id : null;
+  reveal = sel ? [sel] : [];
+  reload();
 });
 $("#colorby").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
@@ -478,14 +564,14 @@ $("#edge-labels").addEventListener("click", (e) => {
 });
 $("#f-q").addEventListener("input", debounce(() => { filters.q = $("#f-q").value.trim(); refilter(); }, 300));
 $("#f-nbrs").addEventListener("change", (e) => { filters.nbrs = e.target.checked; if (filters.q) refilter(); });
-$("#f-isolated").addEventListener("change", (e) => { filters.hideIsolated = e.target.checked; refilter(); });
+$("#f-isolated").addEventListener("change", (e) => { filters.isolated = e.target.value; refilter(); });
 $("#f-doc").addEventListener("change", (e) => { filters.doc = e.target.value; refilter(); });
 $("#f-conf").addEventListener("input", (e) => { $("#f-conf-v").textContent = Number(e.target.value).toFixed(2); });
 $("#f-conf").addEventListener("change", (e) => { filters.minConf = Number(e.target.value); refilter(); });
 $("#reset-filters").addEventListener("click", () => {
-  Object.assign(filters, { q: "", nbrs: false, doc: "", minConf: 0, hideIsolated: false });
+  Object.assign(filters, { q: "", nbrs: false, doc: "", minConf: 0, isolated: "" });
   hiddenLabels.clear(); hiddenPreds.clear(); hiddenMods.clear();
-  $("#f-q").value = ""; $("#f-nbrs").checked = false; $("#f-isolated").checked = false; $("#f-doc").value = ""; $("#f-conf").value = "0";
+  $("#f-q").value = ""; $("#f-nbrs").checked = false; $("#f-isolated").value = ""; $("#f-doc").value = ""; $("#f-conf").value = "0";
   $("#f-conf-v").textContent = "0.00";
   refilter();
 });
@@ -500,6 +586,8 @@ $("#collapse-all").addEventListener("click", () => {
   expanded.clear();
   (view ? view.open : []).forEach(id => collapsed.add(id));
   reveal = [];
+  ring = subRing = null;
+  applyRings();
   reload();
 });
 $("#superseded").addEventListener("change", () => refilter());
@@ -540,6 +628,7 @@ initTopbar("explorer").then(async () => {
   if (qp.get("superseded") === "1") $("#superseded").checked = true;
   if (qp.get("filter")) { filters.q = qp.get("filter"); $("#f-q").value = filters.q; }
   if (qp.get("doc")) filters.doc = qp.get("doc");
+  if (["hide", "only"].includes(qp.get("isolated"))) { filters.isolated = qp.get("isolated"); $("#f-isolated").value = filters.isolated; }
   if (qp.get("hide")) qp.get("hide").split(",").filter(Boolean).forEach(l => hiddenLabels.add(l));
   if (qp.get("budget")) { budget = Math.max(50, Math.min(1500, Number(qp.get("budget")) || 150)); $("#budget").value = budget; $("#budget-v").textContent = budget; }
   loadHealth();

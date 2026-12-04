@@ -47,9 +47,10 @@
         <input type="search" id="f-q" placeholder="Entities whose name contains…" aria-label="Filter entities by name">
         <div class="row wrap small">
           <label class="check" title="Also show the direct neighbours of matching entities"><input type="checkbox" id="f-nbrs"> with neighbours</label>
-          <label class="check" title="Hide entities without any visible relation"><input type="checkbox" id="f-isolated"> hide unconnected</label>
         </div>
         <select id="f-doc" aria-label="Only evidence from this source"><option value="">All sources</option></select>
+        <select id="f-isolated" aria-label="Entities with or without relations" title="Unconnected: no relation left after the other filters. If every entity is mentioned on a page, untick the Page class to find entities with no other relation.">
+          <option value="">Connected and unconnected</option><option value="hide">Only connected</option><option value="only">Only unconnected</option></select>
         <label class="small row" for="f-conf"><span class="muted">min. confidence</span>
           <input type="range" id="f-conf" min="0" max="1" step="0.05" value="0" style="flex:1"><span class="mono" id="f-conf-v">0.00</span></label>
       </section>
@@ -81,6 +82,22 @@
       <section class="small muted">
         <div>Groups (rings show their class mix) fold entities that do not fit the detail budget. Double-click or zoom into a group to open it; filters open groups automatically as fewer entities match.
           Hover to focus a neighbourhood · click for provenance · drag to move · wheel to zoom · double-click the background to fit.</div>
+        <details class="tiny">
+          <summary>How grouping works</summary>
+          <div class="grammar">
+            <div>Entities are grouped by how they are related, not by what they are: relations (weighted by confidence) link
+              entities, connected sets larger than 60 are cut into communities with Louvain, and each part is split again
+              until groups hold at most 60 entities. A group has at most 30 sub-groups; the rest go into "Other groups".</div>
+            <div>Entities without relations are grouped per class as "Unconnected …". A group is named after its three
+              best-connected entities; the name labels the cluster and is not a claim from the texts.</div>
+            <div>Groups open until the Detail budget is reached. Filters regroup what matches, and a selected entity stays
+              selected, circled with its group, when the filter changes.</div>
+            <div><b>Open group</b> circles a group and zooms to it; clicking a sub-group in the drawer circles it with a
+              dashed line.</div>
+            <div><b>Time travel</b> (bottom bar) shows the relations valid at a date from their <code>valid_from</code> /
+              <code>valid_to</code>; with no dated relations it shows 0 change points.</div>
+          </div>
+        </details>
       </section>
     </aside>
 

@@ -372,6 +372,7 @@ pre.code .hl { background: var(--mark); color: var(--mark-ink); display: inline-
 .legend-row .n { margin-left: auto; font: 11px var(--mono); color: var(--muted); }
 .result { padding: 8px 9px; border: 1px solid var(--border); border-radius: var(--r); cursor: pointer; font-size: 12.5px; background: var(--panel-2); }
 .result:hover { border-color: var(--accent); }
+.result.on { border-color: var(--violet); box-shadow: inset 3px 0 0 var(--violet); }
 .health-pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border);
   background: var(--panel-2); font: 12px var(--mono); color: var(--text-2); cursor: pointer; }
 .health-pill:hover { background: var(--sunken); }

@@ -244,6 +244,29 @@ def import_candidates_cmd(files: List[Path] = typer.Argument(..., help="JSONL cl
     emit({"ok": True, **import_candidates(_ws(workspace), [str(f) for f in files], extractor=extractor)})
 
 
+@app.command("link-candidates")
+def link_candidates_cmd(workspace: str = WS_OPT,
+                        classes: Optional[str] = typer.Option(None, help="comma-separated classes to consider (default: all)"),
+                        exclude_classes: Optional[str] = typer.Option(None, help="comma-separated classes to leave out"),
+                        per_entity: int = typer.Option(12, help="most pairs kept for one short name (0 = no limit)"),
+                        per_batch: int = typer.Option(12, help="pairs per task file"),
+                        max_pairs: int = typer.Option(0, help="queue at most this many pairs (0 = all)"),
+                        passages: int = typer.Option(2, help="passages shown per pair"),
+                        max_hops: int = typer.Option(6, help="longest directed path reported as context"),
+                        brief: Optional[Path] = typer.Option(None, help="project rules added to every task file")) -> None:
+    """Linking pass: pairs of entities whose names overlap but have no relation, as harness task files."""
+    from core.linker import link_candidates
+
+    def csv_(v: Optional[str]) -> list[str] | None:
+        return [c.strip() for c in v.split(",") if c.strip()] if v else None
+
+    res = link_candidates(_ws(workspace), csv_(classes), per_batch, max_pairs, passages, max_hops, brief, per_entity,
+                          csv_(exclude_classes))
+    res.pop("files")
+    emit({"ok": True, **res, "next": "answer each .kumokg/links/link-NNNN.json as its instructions say, then "
+                                     "import-candidates --extractor link <out.jsonl>, verify, Gate 2"})
+
+
 @app.command()
 def extract(workspace: str = WS_OPT, extractor: str = typer.Option("heuristic", help="heuristic | byok"),
             kind: str = typer.Option("text", help="byok: text | image | all"),

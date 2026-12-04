@@ -174,6 +174,9 @@ def test_view_expand_collapse_reveal_and_filters(tmp_path):
     assert kb.view({"preds": "BRIDGES"}, budget=1000)["counts"]["edges"] == 32
     assert kb.view({"hide_classes": "Work,Person"}, budget=1000)["counts"]["by_label"] == {"Concept": 264}
     assert kb.view({"hide_isolated": "1"}, budget=1000)["counts"]["nodes"] == 400
+    assert kb.view({"isolated": "hide"}, budget=1000)["counts"]["nodes"] == 400
+    only = kb.view({"isolated": "only"}, budget=1000)["counts"]
+    assert only["nodes"] == kb.view({}, budget=2000)["counts"]["nodes"] - 400 > 0 and only["edges"] == 0
 
 
 def test_source_stats_link_bibliography(tmp_path, synthetic_ws):

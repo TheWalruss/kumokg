@@ -60,7 +60,9 @@ def normalize_filters(raw: dict[str, Any]) -> dict[str, Any]:
         "min_conf": float(raw.get("min_conf") or 0.0),
         "as_of": raw.get("as_of") or None,
         "superseded": _truthy(raw.get("superseded") or raw.get("include_superseded")),
-        "hide_isolated": _truthy(raw.get("hide_isolated")),
+        # unconnected entities (no relation left after the other filters): "" shows all, "hide" or "only"
+        "isolated": ("hide" if _truthy(raw.get("hide_isolated")) else
+                     str(raw.get("isolated") or "").lower() if str(raw.get("isolated") or "").lower() in ("hide", "only") else ""),
     }
     return f
 
@@ -221,9 +223,13 @@ class KBIndex:
                 hit |= extra & keep
             keep = hit
         edges = [e for e in edges if e.source_id in keep and e.target_id in keep]
-        if f["hide_isolated"]:
+        if f["isolated"]:
             touched = {x for e in edges for x in (e.source_id, e.target_id)}
-            keep &= touched
+            if f["isolated"] == "hide":
+                keep &= touched
+            else:
+                keep -= touched
+                edges = []
         return sorted(keep), edges
 
     def _entry(self, f: dict[str, Any]) -> dict[str, Any]:

@@ -62,6 +62,8 @@ $KG compile-structured --workspace <ws>                   # zero-token tables/JS
   `instructions` say, then `$KG import-candidates <out.jsonl>`. Repeat until no batches remain.
 - BYOK: `$KG extract --extractor byok --kind all`. Offline baseline: `--extractor heuristic`.
 - Then `$KG verify --workspace <ws>` (grounding, ontology, entity resolution, contradictions).
+- After a commit, `$KG link-candidates` finds entities whose names overlap but are unrelated ("Gender" /
+  "Principle of Gender") and writes task files in `.kumokg/links/`; answer, import and verify them the same way.
 
 ## 5. Gate 2 + commit  -> `references/04-gate2-chat-and-mcp.md`
 
