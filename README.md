@@ -184,7 +184,7 @@ $KG export --target all --workspace ./my-kg && $KG verify-export --target all --
 | `doctor` | Health scorecard: grounding %, schema compliance %, contradictions, orphans, coverage |
 | `query` | GraphRAG: `local` (BM25 neighbourhood), `ppr` (ontology-constrained multi-hop), `lazy-global` (communities) |
 | `patch`, `history` | Verified, atomic, bi-temporal edits plus the changelog |
-| `studio` | Gate 1, Gate 2, the live Explorer and the Analyzer (tables and Datalog queries) on `127.0.0.1` |
+| `studio` | Gate 1, Gate 2, the live Explorer, the Analyzer (tables and Datalog queries) and Paths (how two entities connect) on `127.0.0.1` |
 | `serve-mcp` | Expose the graph as MCP tools |
 | `adapters`, `export`, `verify-export` | List targets, export offline bundles or push live, re-verify parity |
 | `eval` | Golden 2-hop/3-hop benchmark: Entity/Edge Recall@K, citation grounding, latency |

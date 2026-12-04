@@ -140,6 +140,7 @@ async function openDetail(kind, id) {
     const actions = el("div", { class: "row wrap" },
       d.kind === "node" ? [
         el("a", { class: "btn small", href: `/explorer?select=${encodeURIComponent(d.id)}` }, "Show in Explorer"),
+        el("a", { class: "btn small", href: `/paths?from=${encodeURIComponent(d.id)}` }, "Find paths"),
         el("button", { type: "button", class: "small", onclick: () => setTab("relations", `node:"${d.name.replace(/"/g, "")}"`) }, "All relations"),
         el("button", { type: "button", class: "small", onclick: () => setQuery(`?- edge(X, P, Y), X = "${d.name.replace(/"/g, "")}".`) }, "Query"),
       ] : el("a", { class: "btn small", href: `/explorer?select=${encodeURIComponent(d.source)}` }, "Show in Explorer"));

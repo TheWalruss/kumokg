@@ -24,7 +24,7 @@ from core.ir import Workspace, read_json, utcnow_iso, write_json
 
 ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets" / "studio"
 PAGES = {"/gate1": "ontology-review.html", "/gate2": "edge-review.html", "/explorer": "explorer.html",
-         "/analyzer": "analyzer.html"}
+         "/analyzer": "analyzer.html", "/paths": "paths.html"}
 MAX_BODY = 8 * 1024 * 1024
 
 
@@ -357,6 +357,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/adapters": self.api_adapters, "/api/communities": self.api_communities, "/api/history": self.api_history,
                 "/api/client-log": self.api_client_log_get, "/api/view": self.api_view, "/api/cluster": self.api_cluster,
                 "/api/link": self.api_link, "/api/sources": self.api_sources, "/api/table": self.api_table,
+                "/api/suggest": self.api_suggest, "/api/paths": self.api_paths,
             }
             if path in api:
                 return api[path](qs)
@@ -695,6 +696,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_link(self, qs: dict) -> None:
         self._json({"ok": True, **self.state.kb().link(qs, qs["a"], qs["b"], limit=int(qs.get("limit", 100)))})
+
+    def api_suggest(self, qs: dict) -> None:
+        self._json({"ok": True, "items": self.state.kb().suggest(qs.get("q", ""), limit=int(qs.get("limit", 12)))})
+
+    def api_paths(self, qs: dict) -> None:
+        """Shortest paths between two entities (by id), with the quote behind every hop."""
+        res = self.state.kb().paths(qs, qs["from"], qs["to"], k=int(qs.get("k", 5)), max_hops=int(qs.get("hops", 6)),
+                                    directed=qs.get("directed") in ("1", "true"),
+                                    skip_catalogue=qs.get("catalogue") not in ("1", "true"))
+        self._json({"ok": True, **res})
 
     def api_sources(self, qs: dict) -> None:
         """Per-source sizes and graph yield (entities, relations, evidence references) plus linked bibliography."""

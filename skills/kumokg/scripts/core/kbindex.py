@@ -569,6 +569,116 @@ class KBIndex:
                                "target": e.target_id, "target_name": self.name(e.target_id), "confidence": e.confidence,
                                "evidence_count": len(e.evidence)} for e in rows[:limit]]}
 
+    # ------------------------------------------------------------------------------- search + paths
+    def suggest(self, q: str, limit: int = 12) -> list[dict[str, Any]]:
+        """Entities for an autocomplete box: exact name, alias, prefix, word prefix, then substring; hubs first."""
+        if q in self.nodes:
+            return [self.node_ref(q) | {"degree": self.degree.get(q, 0), "alias": None}]
+        key = fold(q)
+        if not key:
+            return []
+        scored = []
+        for nid, n in self.nodes.items():
+            name = fold(n.canonical_name)
+            aliases = [fold(a) for a in n.aliases]
+            if name == key:
+                rank, via = 0, None
+            elif key in aliases:
+                rank, via = 1, n.aliases[aliases.index(key)]
+            elif name.startswith(key):
+                rank, via = 2, None
+            elif any(w.startswith(key) for w in name.split()):
+                rank, via = 3, None
+            elif key in name:
+                rank, via = 4, None
+            elif any(key in a for a in aliases):
+                rank, via = 5, next(a for a, f in zip(n.aliases, aliases) if key in f)
+            else:
+                continue
+            scored.append((rank, -self.degree.get(nid, 0), len(name), nid, via))
+        scored.sort()
+        return [self.node_ref(nid) | {"degree": -d, "alias": via} for _, d, _, nid, via in scored[:limit]]
+
+    def _path_graph(self, f: dict[str, Any], directed: bool, skip_catalogue: bool) -> nx.Graph:
+        entry = self._entry(f)
+        key = ("G", directed, skip_catalogue)
+        with entry["tree_lock"]:
+            G = entry.get(key)
+            if G is None:
+                G = nx.MultiDiGraph() if directed else nx.MultiGraph()
+                G.add_nodes_from(entry["nodes"])
+                for e in entry["edges"]:
+                    if e.source_id != e.target_id:
+                        G.add_edge(e.source_id, e.target_id, key=e.id)
+                entry[key] = G
+        return G
+
+    def paths(self, raw_filters: dict[str, Any], a: str, b: str, k: int = 5, max_hops: int = 6, directed: bool = False,
+              skip_catalogue: bool = True, slack: int = 2) -> dict[str, Any]:
+        """Shortest connections between two entities: the shortest path and up to ``k`` - 1 alternatives no more than
+        ``slack`` hops longer (Yen's algorithm over simple paths). Each hop carries its strongest relation and quote.
+        With ``skip_catalogue``, entities known only from tables (pages, catalogue rows) are not used as stepping
+        stones, so two terms are not "connected" merely by being mentioned on the same page."""
+        from .retrieval import _evidence_ref
+
+        for x in (a, b):
+            if x not in self.nodes:
+                raise KeyError(x)
+        f = normalize_filters(raw_filters)
+        base = self._path_graph(f, directed, False)
+        if a not in base or b not in base:
+            return {"source": self.node_ref(a), "target": self.node_ref(b), "paths": [], "reason": "filtered",
+                    "message": "One of the two entities is hidden by the current filters."}
+        G = base
+        if skip_catalogue:
+            drop = [n for n in base.nodes if n not in (a, b) and self._structural(n)]
+            if drop:
+                G = base.subgraph([n for n in base.nodes if n not in set(drop)])
+        simple = nx.DiGraph(G) if directed else nx.Graph(G)
+        k = max(1, min(20, int(k)))
+        max_hops = max(1, min(12, int(max_hops)))
+        found: list[list[str]] = []
+        try:
+            for p in nx.shortest_simple_paths(simple, a, b):
+                if len(p) - 1 > max_hops or (found and len(p) - 1 > len(found[0]) - 1 + slack):
+                    break
+                found.append(p)
+                if len(found) >= k:
+                    break
+        except nx.NetworkXNoPath:
+            found = []
+        if not found:
+            reason = "too_far" if nx.has_path(simple, a, b) else "disconnected"
+            return {"source": self.node_ref(a), "target": self.node_ref(b), "paths": [], "reason": reason,
+                    "message": (f"No path within {max_hops} hops." if reason == "too_far"
+                                else "These entities are not connected under the current settings.")}
+
+        def hop(u: str, v: str) -> dict[str, Any]:
+            cands = []
+            data = G.get_edge_data(u, v) or {}
+            cands += [(eid, True) for eid in data]
+            if not directed:
+                cands = [(eid, self.emap[eid].source_id == u) for eid, _ in cands]
+            es = sorted(cands, key=lambda c: (-len(self.emap[c[0]].evidence), -self.emap[c[0]].confidence, c[0]))
+            eid, forward = es[0]
+            e = self.emap[eid]
+            evd = e.evidence[0] if e.evidence else None
+            return {"id": e.id, "type": e.type, "forward": forward, "source": e.source_id, "target": e.target_id,
+                    "confidence": e.confidence, "evidence_count": len(e.evidence),
+                    "quote": " ".join(evidence_text(evd).split())[:300] if evd else "",
+                    "citation": _evidence_ref(evd, self.docs) if evd else "",
+                    "alternatives": [{"id": x, "type": self.emap[x].type, "forward": fw} for x, fw in es[1:6]],
+                    "parallel": len(es)}
+
+        out = []
+        for p in found:
+            hops = [hop(u, v) for u, v in zip(p, p[1:])]
+            out.append({"nodes": [self.node_ref(n) | {"degree": self.degree.get(n, 0)} for n in p], "hops": hops,
+                        "length": len(p) - 1,
+                        "strength": round(sum(h["confidence"] for h in hops) / len(hops), 3)})
+        return {"source": self.node_ref(a), "target": self.node_ref(b), "paths": out, "shortest": out[0]["length"],
+                "directed": directed, "skip_catalogue": skip_catalogue}
+
     # ------------------------------------------------------------------------------- sources
     def source_stats(self) -> list[dict[str, Any]]:
         if self._sources is not None:

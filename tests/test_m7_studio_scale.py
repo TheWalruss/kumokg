@@ -233,3 +233,70 @@ def test_scale_endpoints(committed_server):
         # the read model is cached per graph version
         st = srv.state
         assert st.kb() is st.kb()
+
+
+# ------------------------------------------------------------------------------------------------- paths
+def test_suggest_ranks_exact_alias_prefix_substring(tmp_path):
+    kb = toy_kb(tmp_path)
+    assert [x["name"] for x in kb.suggest("gold")] == ["Gold"]
+    top = kb.suggest("thrice-great hermes")[0]
+    assert top["name"] == "Hermes Trismegistus" and top["alias"] == "Thrice-Great Hermes"
+    assert [x["name"] for x in kb.suggest("so")][:1] == ["Soul"]
+    assert kb.suggest("p:tat")[0]["name"] == "Tat" and kb.suggest("") == []
+
+
+def test_paths_shortest_alternatives_direction_and_reachability(tmp_path):
+    kb = toy_kb(tmp_path)
+    r = kb.paths({}, "p:hermes", "c:god", k=5)
+    assert r["shortest"] == 2
+    first = r["paths"][0]
+    assert [n["name"] for n in first["nodes"]] == ["Hermes Trismegistus", "Asclepius", "God"]
+    assert [h["type"] for h in first["hops"]] == ["AUTHORED", "AFFIRMS"] and all(h["forward"] for h in first["hops"])
+    assert first["hops"][0]["quote"].startswith("quote") and "doc-" in first["hops"][0]["citation"]
+    alt = [[n["name"] for n in p["nodes"]] for p in r["paths"][1:]]
+    assert ["Hermes Trismegistus", "Corpus Hermeticum", "Mind", "God"] in alt
+    # walking against an edge is reported as a reversed hop; directed search refuses it
+    back = kb.paths({}, "c:god", "p:hermes", k=1)
+    assert [h["forward"] for h in back["paths"][0]["hops"]] == [False, False]
+    assert kb.paths({}, "c:god", "p:hermes", directed=True)["reason"] == "disconnected"
+    assert kb.paths({}, "s:lead", "s:gold", directed=True)["shortest"] == 2
+    assert kb.paths({}, "s:lead", "p:hermes")["reason"] == "disconnected"
+    assert kb.paths({}, "p:hermes", "c:god", max_hops=1)["reason"] == "too_far"
+    assert kb.paths({"hide_preds": "AUTHORED"}, "p:hermes", "c:god")["reason"] == "disconnected"
+    assert kb.paths({"hide_classes": "Work"}, "p:hermes", "w:ch")["reason"] == "filtered"
+    with pytest.raises(KeyError):
+        kb.paths({}, "nope", "c:god")
+
+
+def test_paths_skip_catalogue_nodes_by_default(tmp_path):
+    from core.ir import TableEvidence
+    g = toy_graph()
+    cell = TableEvidence(doc_id="pages", sheet_or_table="pages", row_index=0, column_name="name", cell_value="p. 1")
+    g.nodes.append(Node(id="page:1", labels=["Page"], canonical_name="Book, p. 1", evidence=[cell]))
+    g.edges += [Edge(id="m1", source_id="page:1", target_id="p:tat", type="MENTIONS", evidence=[ev(50)]),
+                Edge(id="m2", source_id="page:1", target_id="s:gold", type="MENTIONS", evidence=[ev(51)])]
+    kb = KBIndex(Workspace(tmp_path / "none"), graph=g, ontology=Ontology())
+    assert kb.paths({}, "p:tat", "s:gold")["reason"] == "disconnected"
+    via = kb.paths({}, "p:tat", "s:gold", skip_catalogue=False)
+    assert [n["id"] for n in via["paths"][0]["nodes"]] == ["p:tat", "page:1", "s:gold"]
+    # a catalogue node may still be an endpoint
+    assert kb.paths({}, "page:1", "p:tat")["shortest"] == 1
+
+
+def test_paths_endpoints(committed_server):
+    srv = committed_server
+    with httpx.Client(base_url=srv.url, timeout=20) as c:
+        page = c.get("/paths")
+        assert page.status_code == 200 and "paths.js" in page.text
+        for p in ("/explorer", "/analyzer", "/gate1", "/gate2"):
+            assert 'href="/paths"' in c.get(p).text
+        v = c.get("/api/view", params={"budget": 500}).json()
+        connected = [e for e in v["edges"]]
+        assert connected
+        a, b = connected[0]["source"], connected[0]["target"]
+        name = next(i["name"] for i in v["items"] if i["id"] == a)
+        sug = c.get("/api/suggest", params={"q": name}).json()
+        assert sug["ok"] and sug["items"][0]["id"] == a
+        r = c.get("/api/paths", params={"from": a, "to": b, "catalogue": "1"}).json()
+        assert r["ok"] and r["shortest"] == 1 and r["paths"][0]["hops"][0]["id"]
+        assert c.get("/api/paths", params={"from": a, "to": "missing"}).status_code == 400

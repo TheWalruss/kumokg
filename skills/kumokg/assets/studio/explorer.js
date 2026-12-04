@@ -341,6 +341,7 @@ async function openDrawer(sel) {
     fill(body,
       el("div", { class: "row wrap" },
         d.kind === "node" ? el("a", { class: "btn small", href: `/analyzer?tab=relations&filter=${encodeURIComponent(`node:"${d.name.replace(/"/g, "")}"`)}` }, "Relations in Analyzer") : null,
+        d.kind === "node" ? el("a", { class: "btn small", href: `/paths?from=${encodeURIComponent(d.id)}` }, "Find paths") : null,
         d.kind === "node" && path.length ? el("button", { type: "button", class: "small", onclick: () => collapse(path[path.length - 1]) }, "Fold into its group") : null,
         d.kind === "edge" ? [entityButton(d.source, d.source_name), entityButton(d.target, d.target_name)] : null),
       head,

@@ -321,7 +321,16 @@ export class GraphCanvas {
   }
 
   // ------------------------------------------------------------------ layouts
+  // Fixed positions chosen by the page (for example a left-to-right path layout); dragging still works.
+  setPositions(pos) {
+    this.layout = "custom";
+    this.targets = pos;
+    for (const n of this.nodes) { const t = pos.get(n.id); if (t) { n.x = t.x; n.y = t.y; n.fixed = true; } }
+    this.fit();
+  }
+
   setLayout(mode, { animate = true } = {}) {
+    if (mode === "custom") { if (this.targets) this.setPositions(this.targets); return; }
     this.layout = mode;
     const vis = this.nodes.filter(n => this.visible(n));
     if (mode === "force") {

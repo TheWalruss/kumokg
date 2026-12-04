@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Paths — KumoKG Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>KumoKG <small>Studio</small></div>
+    <nav class="nav" aria-label="Studio pages">
+      <a href="/gate1" data-page="gate1">Gate 1 · Ontology</a>
+      <a href="/gate2" data-page="gate2">Gate 2 · Edge review</a>
+      <a href="/explorer" data-page="explorer">Explorer</a>
+      <a href="/analyzer" data-page="analyzer">Analyzer</a>
+      <a href="/paths" data-page="paths">Paths</a>
+    </nav>
+    <span class="ws-chip" id="ws-chip">workspace</span>
+    <span class="spacer"></span>
+    <span class="badge" id="sse"></span>
+  </header>
+
+  <div class="subbar">
+    <form class="subbar-inner" id="path-form" autocomplete="off">
+      <h1>Paths</h1>
+      <div class="ac"><input type="search" id="from" placeholder="From: any entity…" aria-label="From entity" spellcheck="false"></div>
+      <button type="button" class="ghost small icon" id="swap" title="Swap" aria-label="Swap the two entities">⇄</button>
+      <div class="ac"><input type="search" id="to" placeholder="To: any entity…" aria-label="To entity" spellcheck="false"></div>
+      <button type="submit" class="primary" id="find">Find connection</button>
+      <span class="spacer"></span>
+      <label class="small muted" for="hops">max hops</label>
+      <select id="hops"><option>3</option><option>4</option><option>5</option><option selected>6</option><option>8</option><option>10</option></select>
+      <label class="small muted" for="k">paths</label>
+      <select id="k"><option>1</option><option>3</option><option selected>5</option><option>10</option></select>
+      <label class="check small" title="Only follow relations from subject to object"><input type="checkbox" class="switch" id="directed"> follow direction</label>
+      <label class="check small" title="Allow stepping through entities known only from tables, such as pages and catalogue rows (two terms mentioned on the same page)">
+        <input type="checkbox" class="switch" id="catalogue"> via pages &amp; catalogue</label>
+      <input type="search" id="hide-preds" class="mono" style="width:200px" placeholder="ignore: MENTIONS, …" aria-label="Predicates to ignore" title="Comma-separated predicates to ignore">
+    </form>
+  </div>
+
+  <div class="paths-layout">
+    <section class="panel paths-list" aria-label="Paths">
+      <div class="panel-head"><h2 id="paths-title">Connections</h2><span class="spacer"></span><span class="small muted" id="paths-meta"></span></div>
+      <div class="panel-body stack" id="paths">
+        <div class="muted small">Pick two entities, for example a person and a concept, to see how the knowledge base connects them.
+          The shortest path comes first, then alternatives up to two hops longer. Every hop shows the relation and the quote behind it.</div>
+      </div>
+    </section>
+    <section class="stage" id="stage">
+      <canvas id="graph" aria-label="Path graph"></canvas>
+      <div class="float top-left" role="toolbar" aria-label="View">
+        <button type="button" class="small ghost" id="fit">Fit view</button>
+        <button type="button" class="small ghost" id="edge-labels" aria-pressed="true">Edge labels</button>
+      </div>
+      <aside class="drawer" id="drawer" aria-label="Provenance drawer" aria-hidden="true">
+        <div class="panel-head"><h2 id="drawer-title">Provenance</h2><span class="spacer"></span>
+          <button class="ghost small" id="close-drawer" aria-label="Close provenance">✕</button></div>
+        <div class="drawer-body" id="drawer-body"></div>
+      </aside>
+    </section>
+  </div>
+  <script type="module" src="/assets/paths.js"></script>
+</body>
+</html>

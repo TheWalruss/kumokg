@@ -73,6 +73,13 @@ recursive rules, evaluated deterministically with no LLM. Gate 1 lists every sou
 relations and evidence references; a node property whose value is the source's file name (for example `source_file`)
 links the file to its edition, work, authors and translations.
 
+`/paths` finds how two entities are connected: pick both by name (autocomplete over names and aliases), and
+`/api/paths` returns the shortest path plus alternatives up to two hops longer (Yen's k-shortest simple paths, at most
+`hops` steps), each hop with its relation, confidence, quote and citation. Relations are walked in either direction
+unless "follow direction" is set; entities known only from tables (pages, catalogue rows) are skipped as stepping
+stones unless "via pages & catalogue" is set, and the Explorer filters apply. When no path exists the answer says
+whether the filters, the hop limit or a disconnected graph is the reason. Deep link: `/paths?from=<id>&to=<id>`.
+
 ## MCP server
 
 ```
