@@ -227,11 +227,17 @@ def media_prep_cmd(workspace: str = WS_OPT,
 def export_batches_cmd(workspace: str = WS_OPT, chunks_per_batch: int = typer.Option(6, help="5-8 chunks per text task"),
                        images_per_batch: int = typer.Option(3, help="2-4 images per image task"),
                        kind: str = typer.Option("all", help="all | text | image"),
-                       include_processed: bool = typer.Option(False, help="re-export chunks already imported")) -> None:
-    """Tier 1: write tiny harness task files (ontology + calibration attached)."""
+                       include_processed: bool = typer.Option(False, help="re-export chunks already imported"),
+                       doc: list[str] = typer.Option([], "--doc", help="only this source: doc_id, file name or path (repeat)")) -> None:
+    """Tier 1: write tiny harness task files (ontology + calibration attached). Answered batches are kept; new ones
+    are numbered after them."""
     from core.worker_pool import export_batches
 
-    emit({"ok": True, **export_batches(_ws(workspace), chunks_per_batch, images_per_batch, kind, include_processed)})
+    try:
+        res = export_batches(_ws(workspace), chunks_per_batch, images_per_batch, kind, include_processed, docs=doc or None)
+    except ValueError as exc:
+        fail(str(exc))
+    emit({"ok": True, **res})
 
 
 @app.command("import-candidates")

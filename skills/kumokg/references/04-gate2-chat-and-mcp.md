@@ -168,12 +168,15 @@ source can belong to several. They are stored in `.kumokg/collections.json` (`co
 ```json
 {"default": "hermetica",
  "collections": [{"id": "hermetica", "title": "Hermetica", "description": "...", "sources": ["<doc_id or file name>"],
-                  "mystic": true, "style": {"backdrops": {}, "plates": [], "epigraph": {}, "classColors": {}}}]}
+                  "shared": ["<catalogue table>"], "mystic": true, "style": {"backdrops": {}, "plates": [], "epigraph": {}, "classColors": {}}}]}
 ```
 
 Choosing a collection narrows the graph to what its sources say: an edge stays when some of its evidence comes from
 them, with only that evidence, so every quote and citation stays inside the collection; nodes stay with their edges or
-their own evidence there. The reserved id `all` is every source, unfiltered. Without a collection, the default is used
+their own evidence there. `shared` sources (catalogue tables of editions, authors and pages that serve every
+collection) count only from what the collection's own sources attest: their rows are followed outwards (a cited page
+PART_OF its edition, TRANSLATION_OF its work) and one step inwards (the work's author), so other books' pages stay out.
+The reserved id `all` is every source, unfiltered. Without a collection, the default is used
 (`all` when the workspace has none).
 
 - **Studio.** Every page has a collection picker in the top bar. The choice lasts for the browser session, across

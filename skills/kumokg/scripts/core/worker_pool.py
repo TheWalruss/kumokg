@@ -332,23 +332,36 @@ def compact_calibration(cal: dict[str, Any]) -> dict[str, Any]:
 
 
 def export_batches(ws: Workspace, chunks_per_batch: int = 6, images_per_batch: int = 3, kind: str = "all",
-                   include_processed: bool = False) -> dict[str, Any]:
+                   include_processed: bool = False, docs: list[str] | None = None) -> dict[str, Any]:
+    """Write task files for the chunks (and images) not yet extracted. `docs` limits them to some sources (doc_ids,
+    file names or relative paths). Answered batches are never touched: when answers exist, the new batches are
+    numbered after the highest existing batch, and only unanswered task files are replaced."""
     ws.require()
     ont = ws.require_ontology()
     cal = ws.load_calibration()
     chunks_per_batch = max(5, min(8, chunks_per_batch))
     images_per_batch = max(2, min(4, images_per_batch))
     done = set() if include_processed else processed_ledger(ws, {"harness"})
+    only: set[str] | None = None
+    if docs:
+        want = set(docs)
+        only = {s.doc_id for s in ws.load_manifest().sources if want & {s.doc_id, s.name, s.rel_path}}
+        if not only:
+            raise ValueError(f"no source matches {sorted(want)}")
     ws.batches_dir.mkdir(parents=True, exist_ok=True)
+    answered = {p.name.split(".")[0] for p in ws.batches_dir.glob("batch-*.out.jsonl")}
     for old in ws.batches_dir.glob("batch-*.json"):
-        old.unlink()
+        if old.stem not in answered:
+            old.unlink()
+    nums = [int(m.group(1)) for p in ws.batches_dir.glob("batch-*") if (m := re.match(r"batch-(\d+)", p.name))]
+    n = max(nums, default=0)
     index: list[dict[str, Any]] = []
     common = {"ontology": compact_ontology(ont), "calibration": compact_calibration(cal),
               "output_schema": CLAIM_JSON_SCHEMA, "created_at": utcnow_iso()}
     notes = InlineNotes.for_workspace(ws)
-    n = 0
     if kind in ("all", "text"):
-        pending = [c for c in ws.load_chunks().values() if c.modality in TEXT_MODALITIES and c.sha256 not in done]
+        pending = [c for c in ws.load_chunks().values() if c.modality in TEXT_MODALITIES and c.sha256 not in done
+                   and (only is None or c.doc_id in only)]
         for i in range(0, len(pending), chunks_per_batch):
             n += 1
             group = pending[i:i + chunks_per_batch]
@@ -364,7 +377,8 @@ def export_batches(ws: Workspace, chunks_per_batch: int = 6, images_per_batch: i
                           "output_file": str(out_file), "items": len(group),
                           "item_ids": [c.chunk_id for c in group], "shas": [c.sha256 for c in group]})
     if kind in ("all", "image"):
-        items = [it for it in iter_jsonl(ws.vlm_batches_path) if it["image_sha256"] not in done]
+        items = [it for it in iter_jsonl(ws.vlm_batches_path) if it["image_sha256"] not in done
+                 and (only is None or it.get("doc_id") in only)]
         for i in range(0, len(items), images_per_batch):
             n += 1
             group = items[i:i + images_per_batch]

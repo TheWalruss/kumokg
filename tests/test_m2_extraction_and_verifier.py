@@ -111,6 +111,18 @@ def test_import_candidates_resumable_with_auto_chunk_location(synthetic_ws):
     assert again["imported"] == 0 and again["duplicates"] == 2 and again["chunks_marked_processed"] == 0
     remaining = wp.export_batches(ws)
     assert remaining["items"] < sum(b["items"] for b in index["batches"])
+    # a later export keeps the answered batch and numbers new ones after it, so no answer can be overwritten
+    assert Path(first["file"]).exists() and out.exists()
+    new = read_json(ws.batches_dir / "index.json")["batches"]
+    assert all(int(b["batch_id"].split("-")[1]) > int(first["batch_id"].split("-")[1]) for b in new)
+    # --doc: only one source's chunks
+    doc_id = ws.load_chunks()[new[0]["item_ids"][0]].doc_id
+    doc = next(x for x in ws.load_manifest().sources if x.doc_id == doc_id)
+    only = wp.export_batches(ws, docs=[doc.name])
+    ids = {i for b in read_json(ws.batches_dir / "index.json")["batches"] for i in b["item_ids"]}
+    assert only["items"] and all(ws.load_chunks()[i].doc_id == doc.doc_id for i in ids)
+    with pytest.raises(ValueError):
+        wp.export_batches(ws, docs=["no-such-source"])
 
 
 # ---------------------------------------------------------------------------------------------

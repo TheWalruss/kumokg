@@ -95,15 +95,23 @@ function renderEditor() {
     const q = filter.value.trim().toLowerCase();
     return !q || `${s.title} ${s.name} ${s.rel_path}`.toLowerCase().includes(q);
   });
-  const setCount = () => { count.textContent = `${draft.sources.length} of ${info.sources.length} selected`; };
+  // shared reference sources (catalogue tables) serve every collection: shown, but not chosen here
+  const shared = new Set(draft.shared || []);
+  const own = () => info.sources.filter(s => !shared.has(s.doc_id));
+  const setCount = () => { count.textContent = `${draft.sources.length} of ${own().length} selected`; };
   const drawList = () => {
-    list.replaceChildren(...shown().map(s => el("label", { class: "src-row" },
-      el("input", { type: "checkbox", checked: members.has(s.doc_id), onchange: (e) => {
-        if (e.target.checked) members.add(s.doc_id); else members.delete(s.doc_id);
-        draft.sources = [...members]; setCount(); touch();
-      } }),
-      el("span", { class: "src-title" }, s.title, s.title !== s.name ? el("small", { class: "muted" }, ` ${s.name}`) : null),
-      el("span", { class: "coll-tags" }, ...s.collections.filter(c => c !== previousId).map(c => el("span", { class: "chip" }, c))))));
+    list.replaceChildren(...shown().map(s => shared.has(s.doc_id)
+      ? el("label", { class: "src-row shared", title: "A shared reference source: this collection keeps the rows that touch what its own sources say." },
+        el("input", { type: "checkbox", checked: true, disabled: true }),
+        el("span", { class: "src-title" }, s.title, s.title !== s.name ? el("small", { class: "muted" }, ` ${s.name}`) : null),
+        el("span", { class: "coll-tags" }, el("span", { class: "chip" }, "shared")))
+      : el("label", { class: "src-row" },
+        el("input", { type: "checkbox", checked: members.has(s.doc_id), onchange: (e) => {
+          if (e.target.checked) members.add(s.doc_id); else members.delete(s.doc_id);
+          draft.sources = [...members]; setCount(); touch();
+        } }),
+        el("span", { class: "src-title" }, s.title, s.title !== s.name ? el("small", { class: "muted" }, ` ${s.name}`) : null),
+        el("span", { class: "coll-tags" }, ...s.collections.filter(c => c !== previousId).map(c => el("span", { class: "chip" }, c))))));
     setCount();
   };
   filter.addEventListener("input", drawList);

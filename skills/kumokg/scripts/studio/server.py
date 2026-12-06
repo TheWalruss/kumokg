@@ -96,13 +96,13 @@ class StudioState:
     # Collections (core.collection) narrow the read model to some sources. Each collection's indexes are built from
     # the filtered graph once per graph version and source list. None means the workspace default; "all" the whole graph.
     def indexes(self, collection: str | None = None) -> tuple[Any, Any]:
-        from core.collection import filter_graph, resolve
+        from core.collection import filter_graph, scope
 
         self._ensure()
-        cid, docs = resolve(self.ws, collection)
+        cid, docs, shared = scope(self.ws, collection)
         if docs is None:
             return self._kb, self._gi
-        fdocs = frozenset(docs)
+        fdocs = (frozenset(docs), frozenset(shared))
         with self._cache_lock:
             hit = self._by_collection.get(cid)
             if hit and hit[0] == fdocs:
@@ -110,7 +110,7 @@ class StudioState:
             from core.kbindex import KBIndex
             from core.retrieval import GraphIndex
 
-            graph = filter_graph(self._graph, docs)
+            graph = filter_graph(self._graph, docs, shared)
             kb = KBIndex(self.ws, graph=graph, ontology=self._ont)
             kb.sources = [s for s in kb.sources if s.doc_id in docs]
             gi = GraphIndex(self.ws, graph=graph, ontology=self._ont)
@@ -850,9 +850,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:  # e.g. a collection deleted in another tab: the client falls back to the default
             current, stale = col.current_id(ws, None), True
         members = {c["id"]: col.doc_ids(ws, c) for c in data["collections"]}
+        shared = {c["id"]: col.doc_ids(ws, c, "shared") for c in data["collections"]}
         names = ws.source_names() if ws.manifest_path.exists() else {}
         sources = [{"doc_id": s.doc_id, "name": s.name, "title": names.get(s.doc_id, s.name), "rel_path": s.rel_path,
-                    "collections": [cid for cid, docs in members.items() if s.doc_id in docs]}
+                    "collections": [cid for cid, docs in members.items() if s.doc_id in docs],
+                    "shared_in": [cid for cid, docs in shared.items() if s.doc_id in docs]}
                    for s in (ws.load_manifest().sources if ws.manifest_path.exists() else [])]
         self._json({"ok": True, "default": data["default"] or col.ALL, "current": current, "stale": stale, "all": col.ALL,
                     "collections": [{**c, "source_count": len(members[c["id"]])} for c in data["collections"]],

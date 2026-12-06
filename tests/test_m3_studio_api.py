@@ -566,5 +566,17 @@ def test_collections_narrow_graph_api_query_and_style(server, reviewed_ws):
     assert set(q.get("edge_ids", [x["id"] for x in q.get("edges", [])])) <= {e.id for e in col.load_graph(ws, "first").edges}
     tools = KGTools(ws)
     assert tools.kg_collections()["collections"][0]["id"] == "first"
+    # a shared source adds only the rows that touch what the collection's own sources attest
+    from core.ir import Edge, Graph, Node, TextEvidence
+
+    ev = lambda d: TextEvidence(doc_id=d, chunk_id=f"{d}::c1", verbatim_quote="q", char_start=0, char_end=1)
+    n = lambda i: Node(id=i, labels=["Thing"], canonical_name=i)
+    e = lambda s, t, d: Edge(id=f"{s}-{t}", source_id=s, target_id=t, type="REL", evidence=[ev(d)])
+    g = Graph(nodes=[n(x) for x in ("a", "b", "page1", "ed1", "work1", "author1", "page2", "ed2")],
+              edges=[e("a", "page1", "own"), e("page1", "ed1", "tab"), e("ed1", "work1", "tab"),
+                     e("author1", "work1", "tab"), e("page2", "ed2", "tab"), e("b", "page2", "other")])
+    f = col.filter_graph(g, {"own"}, {"tab"})
+    assert {x.id for x in f.nodes} == {"a", "page1", "ed1", "work1", "author1"}
+    assert {x.id for x in col.filter_graph(g, {"own"}).nodes} == {"a", "page1"}
     with pytest.raises(ValueError):
         tools.kg_query("anything", collection="nope")

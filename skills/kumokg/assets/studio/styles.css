@@ -542,3 +542,4 @@ label.inline input[type="number"] { width: 70px; }
 .colour { display: inline-flex; align-items: center; gap: 8px; }
 .colour input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid var(--border); }
 @media (max-width: 900px) { .coll-page { grid-template-columns: 1fr; } .form-grid { grid-template-columns: 1fr; } }
+.src-row.shared { cursor: default; opacity: 0.75; }
