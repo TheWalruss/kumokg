@@ -415,12 +415,18 @@ class GraphIndex:
 
 
 def query(ws: Workspace, question: str, mode: str = "local", hops: int = 2, as_of: str | None = None,
-          max_tokens: int = 1500, fmt: str = "compact") -> dict[str, Any]:
+          max_tokens: int = 1500, fmt: str = "compact", collection: str | None = None,
+          gi: "GraphIndex | None" = None) -> dict[str, Any]:
+    """Answer `question` from the graph, narrowed to `collection` (core.collection; default: the workspace default).
+    `gi` reuses an index the caller already holds (it must be for the same collection)."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     ws.require()
     t0 = time.perf_counter()
-    gi = GraphIndex(ws)
+    if gi is None:
+        from .collection import load_graph
+
+        gi = GraphIndex(ws, graph=load_graph(ws, collection))
     if mode == "local":
         res = gi.local(question, hops=hops, as_of=as_of, max_tokens=max_tokens)
     elif mode == "ppr":

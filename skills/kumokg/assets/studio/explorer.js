@@ -1,7 +1,7 @@
 // Explorer: a budgeted, server-filtered graph canvas. The server (/api/view) applies the filters and folds whatever does
 // not fit the detail budget into groups; groups open on double-click, on zoom, or by themselves as filters narrow the
 // match. Search + PPR paths, floating timeline, layouts, provenance drawer, health, export.
-import { api, el, $, toast, connectSSE, initTopbar, renderEvidence, triple, colorMap, classColor, fmtPct, PALETTE,
+import { api, el, $, toast, connectSSE, initTopbar, collectionState, renderEvidence, triple, colorMap, classColor, fmtPct, PALETTE,
   popover, closePopover, clientLog, trapErrors, debounce, clsBadge, loadingEl } from "/assets/kumo.js";
 import { GraphCanvas } from "/assets/graph-canvas.js";
 import { bindStyle, mountEpigraph, mountBackdrop, plateFor } from "/assets/mystic.js";
@@ -265,8 +265,12 @@ async function loadHealth() {
     const d = doctorCard;
     const score = Number(d.score);
     const cls = score >= 95 ? "ok" : score >= 80 ? "warn" : "bad";
-    $("#health-pill").replaceChildren(`${fmtN(d.nodes)} nodes · ${fmtN(d.edges.total)} edges · Health `,
+    // the scorecard is for the whole workspace, whichever collection the page is narrowed to
+    const ci = collectionState.info;
+    const narrowed = ci && ci.current !== ci.all;
+    $("#health-pill").replaceChildren(`${narrowed ? "Workspace: " : ""}${fmtN(d.nodes)} nodes · ${fmtN(d.edges.total)} edges · Health `,
       el("span", { class: `score ${cls}` }, score.toFixed(score % 1 ? 1 : 0)), " ▾");
+    $("#health-pill").title = narrowed ? "Health scorecard of the whole workspace graph, all collections" : "Graph health scorecard";
   } catch (e) {
     $("#health-pill").textContent = "health unavailable";
   }

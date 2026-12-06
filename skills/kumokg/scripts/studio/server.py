@@ -24,7 +24,7 @@ from core.ir import Workspace, read_json, utcnow_iso, write_json
 
 ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets" / "studio"
 PAGES = {"/gate1": "ontology-review.html", "/gate2": "edge-review.html", "/explorer": "explorer.html",
-         "/analyzer": "analyzer.html", "/paths": "paths.html"}
+         "/analyzer": "analyzer.html", "/paths": "paths.html", "/collections": "collections.html"}
 MAX_BODY = 8 * 1024 * 1024
 # A theme is a folder with theme.css (linked into every page after styles.css) and the files it refers to, such as
 # fonts. Only these types are served from it.
@@ -52,6 +52,9 @@ class StudioState:
         self._kb = None
         self._gi = None
         self._vctx = None
+        self._graph = None
+        self._ont = None
+        self._by_collection: dict[str, tuple[frozenset, Any, Any]] = {}
 
     # One read model per graph version, shared by all requests: parsing graph.json and rebuilding indexes per
     # request does not scale. The key covers every file the indexes read.
@@ -86,15 +89,39 @@ class StudioState:
             self._gi = GraphIndex(self.ws, graph=graph, ontology=ont)
             self._vctx = VerifyContext(self.ws)
             self._kb = kb
+            self._graph, self._ont = graph, ont
+            self._by_collection = {}
             self._cache_key = key
 
-    def kb(self):
-        self._ensure()
-        return self._kb
+    # Collections (core.collection) narrow the read model to some sources. Each collection's indexes are built from
+    # the filtered graph once per graph version and source list. None means the workspace default; "all" the whole graph.
+    def indexes(self, collection: str | None = None) -> tuple[Any, Any]:
+        from core.collection import filter_graph, resolve
 
-    def gi(self):
         self._ensure()
-        return self._gi
+        cid, docs = resolve(self.ws, collection)
+        if docs is None:
+            return self._kb, self._gi
+        fdocs = frozenset(docs)
+        with self._cache_lock:
+            hit = self._by_collection.get(cid)
+            if hit and hit[0] == fdocs:
+                return hit[1], hit[2]
+            from core.kbindex import KBIndex
+            from core.retrieval import GraphIndex
+
+            graph = filter_graph(self._graph, docs)
+            kb = KBIndex(self.ws, graph=graph, ontology=self._ont)
+            kb.sources = [s for s in kb.sources if s.doc_id in docs]
+            gi = GraphIndex(self.ws, graph=graph, ontology=self._ont)
+            self._by_collection[cid] = (fdocs, kb, gi)
+            return kb, gi
+
+    def kb(self, collection: str | None = None):
+        return self.indexes(collection)[0]
+
+    def gi(self, collection: str | None = None):
+        return self.indexes(collection)[1]
 
     def vctx(self):
         self._ensure()
@@ -278,6 +305,13 @@ def entity_surfaces(ont, nodes: dict[str, Any], node_id: str | None, name: str, 
 class Handler(BaseHTTPRequestHandler):
     server_version = "KumoKGStudio/0.1"
     state: StudioState
+    collection: str | None = None  # ?collection= of the current request (core.collection); None: the default
+
+    def kb(self):
+        return self.state.kb(self.collection)
+
+    def gi(self):
+        return self.state.gi(self.collection)
 
     def log_message(self, fmt: str, *args: Any) -> None:  # keep the CLI quiet
         if os.environ.get("KUMOKG_STUDIO_LOG"):
@@ -344,6 +378,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         path = url.path.rstrip("/") or "/"
         qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
+        self.collection = qs.get("collection") or None
         try:
             if path == "/":
                 return self._redirect(self._default_page())
@@ -364,6 +399,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/client-log": self.api_client_log_get, "/api/view": self.api_view, "/api/cluster": self.api_cluster,
                 "/api/link": self.api_link, "/api/sources": self.api_sources, "/api/table": self.api_table,
                 "/api/suggest": self.api_suggest, "/api/paths": self.api_paths, "/api/epigraph": self.api_epigraph,
+                "/api/collections": self.api_collections, "/api/style": self.api_style,
+                "/api/theme-images": self.api_theme_images,
             }
             if path in api:
                 return api[path](qs)
@@ -388,15 +425,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(413, str(exc))
         if not self._host_ok():
             return self._error(403, "forbidden host or origin")
-        path = urlparse(self.path).path.rstrip("/")
+        url = urlparse(self.path)
+        path = url.path.rstrip("/")
         try:
             body = json.loads(raw.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             return self._error(400, f"invalid JSON body: {exc}")
+        self.collection = (parse_qs(url.query).get("collection") or [None])[-1] or (
+            body.get("collection") if isinstance(body, dict) and isinstance(body.get("collection"), str) else None)
         routes = {"/api/ontology/approve": self.api_approve, "/api/edges/decide": self.api_decide,
                   "/api/export": self.api_export, "/api/notify": self.api_notify,
                   "/api/contradictions/resolve": self.api_resolve_contradiction, "/api/client-log": self.api_client_log_post,
-                  "/api/query": self.api_query}
+                  "/api/query": self.api_query, "/api/collections/save": self.api_collection_save,
+                  "/api/collections/delete": self.api_collection_delete}
         if path not in routes:
             return self._error(404, f"no route {path}")
         try:
@@ -649,7 +690,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "proposal": out})
 
     def api_graph(self, qs: dict) -> None:
-        gi = self.state.gi()
+        gi = self.gi()
         view = gi.view(as_of=qs.get("as_of") or None, include_superseded=qs.get("include_superseded") in ("1", "true"))
         self.state.last_hash = self.state.last_hash or view["graph_hash"]
         self._json({"ok": True, **view})
@@ -675,15 +716,15 @@ class Handler(BaseHTTPRequestHandler):
         if not q:
             raise ValueError("missing q")
         res = query(self.state.ws, q, mode=qs.get("mode", "local"), hops=int(qs.get("hops", 2)),
-                    as_of=qs.get("as_of") or None, max_tokens=int(qs.get("max_tokens", 1500)), fmt="json")
-        kb = self.state.kb()
+                    as_of=qs.get("as_of") or None, max_tokens=int(qs.get("max_tokens", 1500)), fmt="json", gi=self.gi())
+        kb = self.kb()
         ids = {n for p in res.get("paths") or [] for n in p} | {n["id"] for n in res.get("nodes", [])}
         res["names"] = {n: kb.name(n) for n in ids}
         self._json({"ok": True, **res})
 
     def api_evidence(self, item_id: str) -> None:
         ws = self.state.ws
-        gi = self.state.gi()
+        gi = self.gi()
         info = gi.evidence_for(item_id)
         ctx = self.state.vctx()
         info["evidence"] = [enrich_evidence(ws, {k: v for k, v in e.items() if k not in ("source_name", "citation", "context", "media_url")}, ctx, gi.docs)
@@ -694,34 +735,34 @@ class Handler(BaseHTTPRequestHandler):
                                 "target": entity_surfaces(ont, gi.nodes, info["target"], info["target_name"])}
         else:
             info["surfaces"] = {"source": entity_surfaces(ont, gi.nodes, info["id"], info["name"]), "target": []}
-            info["incident"] = self.state.kb().incident(item_id, limit=int(qs_limit(self.path, "relations", 200)))
+            info["incident"] = self.kb().incident(item_id, limit=int(qs_limit(self.path, "relations", 200)))
         from core.patcher import history
 
         info["history"] = history(ws, item_id, limit=20)
         self._json({"ok": True, **info})
 
     def api_communities(self, qs: dict) -> None:
-        self._json({"ok": True, "communities": self.state.gi().communities(qs.get("as_of") or None)})
+        self._json({"ok": True, "communities": self.gi().communities(qs.get("as_of") or None)})
 
     # scalable read model -------------------------------------------------------------------
     def api_view(self, qs: dict) -> None:
         """Filtered, budgeted Explorer view: clusters fold what does not fit (see core.kbindex)."""
         from core.kbindex import _csv
 
-        kb = self.state.kb()
+        kb = self.kb()
         view = kb.view(qs, expanded=_csv(qs.get("expanded")), collapsed=_csv(qs.get("collapsed")),
                        reveal=_csv(qs.get("reveal")), budget=int(qs.get("budget") or 150))
         self.state.last_hash = self.state.last_hash or view["graph_hash"]
         self._json({"ok": True, **view})
 
     def api_cluster(self, qs: dict) -> None:
-        self._json({"ok": True, **self.state.kb().cluster(qs, qs["id"], limit=int(qs.get("limit", 200)))})
+        self._json({"ok": True, **self.kb().cluster(qs, qs["id"], limit=int(qs.get("limit", 200)))})
 
     def api_link(self, qs: dict) -> None:
-        self._json({"ok": True, **self.state.kb().link(qs, qs["a"], qs["b"], limit=int(qs.get("limit", 100)))})
+        self._json({"ok": True, **self.kb().link(qs, qs["a"], qs["b"], limit=int(qs.get("limit", 100)))})
 
     def api_suggest(self, qs: dict) -> None:
-        self._json({"ok": True, "items": self.state.kb().suggest(qs.get("q", ""), limit=int(qs.get("limit", 12)))})
+        self._json({"ok": True, "items": self.kb().suggest(qs.get("q", ""), limit=int(qs.get("limit", 12)))})
 
     def api_epigraph(self, qs: dict) -> None:
         """A short verbatim quote for the mystical style's epigraph (assets/studio/mystic.js): evidence of an active
@@ -729,7 +770,7 @@ class Handler(BaseHTTPRequestHandler):
         `min` and `max` characters long. `n` is a counter: the same n gives the same quote, so the client can rotate."""
         from core.ir import normalize_name
 
-        gi = self.state.gi()
+        gi = self.gi()
         names = {normalize_name(x) for x in (qs.get("names") or "").split("|") if x.strip()}
         preds = {p for p in (qs.get("predicates") or "").split(",") if p}
         lo, hi = int(qs.get("min", 60)), int(qs.get("max", 220))
@@ -758,7 +799,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_paths(self, qs: dict) -> None:
         """Shortest paths between two entities (by id), with the quote behind every hop."""
-        res = self.state.kb().paths(qs, qs["from"], qs["to"], k=int(qs.get("k", 5)), max_hops=int(qs.get("hops", 6)),
+        res = self.kb().paths(qs, qs["from"], qs["to"], k=int(qs.get("k", 5)), max_hops=int(qs.get("hops", 6)),
                                     directed=qs.get("directed") in ("1", "true"),
                                     skip_catalogue=qs.get("catalogue") not in ("1", "true"))
         self._json({"ok": True, **res})
@@ -767,7 +808,7 @@ class Handler(BaseHTTPRequestHandler):
         """Per-source sizes and graph yield (entities, relations, evidence references) plus linked bibliography."""
         ws = self.state.ws
         if ws.graph_path.exists():
-            rows = self.state.kb().source_stats()
+            rows = self.kb().source_stats()
         else:
             from collections import Counter
 
@@ -782,7 +823,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "sources": rows, "graph": ws.graph_path.exists()})
 
     def api_table(self, qs: dict) -> None:
-        res = self.state.kb().table(qs.get("kind", "entities"), qs.get("filter", ""), qs.get("sort") or None,
+        res = self.kb().table(qs.get("kind", "entities"), qs.get("filter", ""), qs.get("sort") or None,
                                     qs.get("desc") in ("1", "true"), int(qs.get("offset", 0)), int(qs.get("limit", 50)))
         self._json({"ok": True, **res})
 
@@ -796,13 +837,84 @@ class Handler(BaseHTTPRequestHandler):
 
         self._json({"ok": True, "adapters": load_registry()})
 
+    # collections ---------------------------------------------------------------------------
+    def api_collections(self, qs: dict) -> None:
+        """Collections with their full definitions, the current one, and every source (for the picker and the
+        Collections page)."""
+        from core import collection as col
+
+        ws = self.state.ws
+        data = col.load(ws)
+        try:
+            current, stale = col.current_id(ws, self.collection), False
+        except ValueError:  # e.g. a collection deleted in another tab: the client falls back to the default
+            current, stale = col.current_id(ws, None), True
+        members = {c["id"]: col.doc_ids(ws, c) for c in data["collections"]}
+        names = ws.source_names() if ws.manifest_path.exists() else {}
+        sources = [{"doc_id": s.doc_id, "name": s.name, "title": names.get(s.doc_id, s.name), "rel_path": s.rel_path,
+                    "collections": [cid for cid, docs in members.items() if s.doc_id in docs]}
+                   for s in (ws.load_manifest().sources if ws.manifest_path.exists() else [])]
+        self._json({"ok": True, "default": data["default"] or col.ALL, "current": current, "stale": stale, "all": col.ALL,
+                    "collections": [{**c, "source_count": len(members[c["id"]])} for c in data["collections"]],
+                    "sources": sorted(sources, key=lambda s: s["title"].lower())})
+
+    def api_style(self, qs: dict) -> None:
+        """The mystical style's settings for the current collection: the theme's mystic.json with the collection's
+        `style` keys on top. `enabled` is false for a collection with "mystic": false and for "all" when the workspace
+        has collections (the unfiltered view is plain)."""
+        from core import collection as col
+
+        ws = self.state.ws
+        base = {}
+        if self.state.theme and (self.state.theme / "mystic.json").is_file():
+            try:
+                base = json.loads((self.state.theme / "mystic.json").read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                base = {}
+        cid = col.current_id(ws, self.collection)
+        c = col.get(ws, cid)
+        enabled = (c.get("mystic", True) is not False) if c else not col.load(ws)["collections"]
+        self._json({"ok": True, "collection": cid, "enabled": enabled, "style": {**base, **((c or {}).get("style") or {})},
+                    "theme": base})
+
+    def api_theme_images(self, qs: dict) -> None:
+        """Images in the theme folder, for choosing backdrops and plates on the Collections page. A `credits.json`
+        beside images ({"file.jpg": {"credit": "...", "href": "..."}}) gives each one its credit and link."""
+        root = self.state.theme
+        imgs = []
+        if root:
+            credits: dict[Path, dict] = {}
+            for p in sorted(root.rglob("*")):
+                if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".svg"):
+                    if p.parent not in credits:
+                        credits[p.parent] = read_json(p.parent / "credits.json", {}) or {}
+                    c = credits[p.parent].get(p.name) or {}
+                    imgs.append({"src": "/theme/" + p.relative_to(root).as_posix(), "name": p.name,
+                                 "credit": c.get("credit"), "href": c.get("href")})
+        self._json({"ok": True, "images": imgs})
+
+    def api_collection_save(self, body: dict) -> None:
+        from core import collection as col
+
+        stored = col.upsert(self.state.ws, body.get("item") or {}, previous_id=body.get("previous_id") or None,
+                            make_default=bool(body.get("make_default")))
+        self.state.broadcast({"type": "collections_changed", "id": stored["id"]})
+        self._json({"ok": True, "collection": stored})
+
+    def api_collection_delete(self, body: dict) -> None:
+        from core import collection as col
+
+        col.delete(self.state.ws, str(body.get("id") or ""))
+        self.state.broadcast({"type": "collections_changed", "id": body.get("id")})
+        self._json({"ok": True})
+
     # POST APIs -------------------------------------------------------------------------
     def api_query(self, body: dict) -> None:
         """Read-only Datalog query (core.kbquery); POST only because programs can be long."""
         from core.kbquery import QueryError, run_query
 
         try:
-            res = run_query(self.state.kb(), str(body.get("text", "")), limit=int(body.get("limit", 200)))
+            res = run_query(self.kb(), str(body.get("text", "")), limit=int(body.get("limit", 200)))
         except QueryError as exc:
             return self._json({"ok": False, "error": str(exc)}, 400)
         self._json({"ok": True, **res})

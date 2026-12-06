@@ -396,15 +396,49 @@ def query(question: str = typer.Argument(..., help="natural-language question"),
           hops: int = typer.Option(2, help="neighbourhood / path depth"),
           as_of: Optional[str] = typer.Option(None, "--as-of", help="bi-temporal instant (YYYY-MM-DD or ISO datetime)"),
           fmt: str = typer.Option("compact", "--format", help="compact | json"),
-          max_tokens: int = typer.Option(1500, "--max-tokens", help="context budget")) -> None:
+          max_tokens: int = typer.Option(1500, "--max-tokens", help="context budget"),
+          collection: Optional[str] = typer.Option(None, help="answer only from this collection's sources ('all': every source)")) -> None:
     """Local GraphRAG: BM25 neighbourhood, ontology-constrained PPR multi-hop, or lazy global communities."""
     from core.retrieval import query as run_query
 
     try:
-        res = run_query(_ws(workspace), question, mode=mode, hops=hops, as_of=as_of, max_tokens=max_tokens, fmt=fmt)
+        res = run_query(_ws(workspace), question, mode=mode, hops=hops, as_of=as_of, max_tokens=max_tokens, fmt=fmt,
+                        collection=collection)
     except ValueError as exc:
         fail(str(exc))
     emit({"ok": True, **res})
+
+
+@app.command()
+def collections(workspace: str = WS_OPT,
+                set_id: Optional[str] = typer.Option(None, "--set", help="create or update this collection"),
+                title: Optional[str] = typer.Option(None, help="with --set: its title"),
+                description: Optional[str] = typer.Option(None, help="with --set: its description"),
+                source: list[str] = typer.Option([], "--source", help="with --set: a doc_id, file name or relative path (repeat)"),
+                all_sources: bool = typer.Option(False, "--all-sources", help="with --set: every source in the workspace"),
+                add: bool = typer.Option(False, "--add", help="with --set: add the sources instead of replacing them"),
+                default: bool = typer.Option(False, "--default", help="with --set: make it the default collection"),
+                delete: Optional[str] = typer.Option(None, "--delete", help="delete this collection")) -> None:
+    """List, create, update or delete collections: named groups of sources that the Studio, `query` and MCP can be
+    narrowed to. A source can belong to several collections."""
+    from core import collection as col
+
+    ws = _ws(workspace)
+    try:
+        if delete:
+            col.delete(ws, delete)
+        if set_id:
+            cur = col.get(ws, set_id) or {"id": set_id}
+            srcs = [s.doc_id for s in ws.load_manifest().sources] if all_sources else list(source)
+            if add:
+                srcs = list(cur.get("sources") or []) + srcs
+            elif not srcs:
+                srcs = list(cur.get("sources") or [])
+            col.upsert(ws, {**cur, "sources": srcs, **({"title": title} if title is not None else {}),
+                            **({"description": description} if description is not None else {})}, make_default=default)
+    except ValueError as exc:
+        fail(str(exc))
+    emit({"ok": True, **col.summary(ws)})
 
 
 def _ref(value: Optional[str], label: Optional[str]) -> Any:

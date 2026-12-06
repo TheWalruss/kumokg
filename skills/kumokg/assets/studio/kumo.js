@@ -1,6 +1,33 @@
 // KumoKG Studio shared module: API + SSE helpers, DOM builder, class palette, evidence renderer, popovers, telemetry.
 
+// The collection (a named group of sources, core/collection.py) every page is narrowed to. It lasts for the browser
+// session (sessionStorage) across pages and queries until the reader picks another; ?collection= in a URL sets it.
+// null means the workspace's default collection; "all" means every source, unfiltered.
+const COLLECTION_KEY = "kumokg.collection";
+function initialCollection() {
+  const q = new URLSearchParams(location.search).get("collection");
+  try {
+    if (q) sessionStorage.setItem(COLLECTION_KEY, q);
+    return q || sessionStorage.getItem(COLLECTION_KEY) || null;
+  } catch { return q || null; }
+}
+export const collectionState = { id: initialCollection(), info: null };
+
+// Switch collection and reload the page, so everything on it is narrowed the same way.
+export function setCollection(id) {
+  try { if (id) sessionStorage.setItem(COLLECTION_KEY, id); else sessionStorage.removeItem(COLLECTION_KEY); } catch { /* private mode */ }
+  const u = new URL(location.href);
+  u.searchParams.delete("collection");
+  location.replace(u.toString());
+}
+
+function withCollection(path) {
+  if (!collectionState.id || !path.startsWith("/api/") || /[?&]collection=/.test(path)) return path;
+  return path + (path.includes("?") ? "&" : "?") + "collection=" + encodeURIComponent(collectionState.id);
+}
+
 export async function api(path, opts = {}) {
+  path = withCollection(path);
   const init = { headers: { "Accept": "application/json" }, ...opts };
   if (opts.json !== undefined) {
     init.method = init.method || "POST";
@@ -64,10 +91,11 @@ export function debounce(fn, ms = 200) {
 // epigraph's sources.
 const STYLE_KEY = "kumokg.style";
 export const REDUCED_MOTION = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-export const styleState = { mode: "plain", cfg: null };
+export const styleState = { mode: "plain", cfg: null, locked: collectionState.id === "all" };
 
 function initialStyle() {
   const q = new URLSearchParams(location.search);
+  if (styleState.locked) return "plain";
   if (["mystic", "plain"].includes(q.get("style"))) return q.get("style");
   if (q.has("snapshot")) return "plain";
   try { const s = localStorage.getItem(STYLE_KEY); if (s === "mystic" || s === "plain") return s; } catch { /* private mode */ }
@@ -79,7 +107,7 @@ document.documentElement.dataset.style = styleState.mode;
 export const isMystic = () => styleState.mode === "mystic";
 
 export function setStyleMode(mode, { save = true } = {}) {
-  styleState.mode = mode === "mystic" ? "mystic" : "plain";
+  styleState.mode = mode === "mystic" && !styleState.locked ? "mystic" : "plain";
   document.documentElement.dataset.style = styleState.mode;
   if (save) try { localStorage.setItem(STYLE_KEY, styleState.mode); } catch { /* private mode */ }
   refreshPalette();
@@ -94,12 +122,23 @@ function syncToggle(b) {
   b.title = on ? "Mystical display: click for the plain, scholarly display" : "Plain display: click for the mystical display";
 }
 
-// The theme's mystic.json ({glyphs, classColors, threads, epigraph}), loaded once; null when the theme has none.
+// The mystical style's settings ({glyphs, classColors, threads, epigraph, backdrops, plates}) for the current
+// collection: the theme's mystic.json with the collection's own choices on top (/api/style), loaded once. A collection
+// can turn the style off, and "all" is always plain; then the style is locked to plain and the toggle hidden.
 let cfgPromise = null;
 export function mysticConfig() {
   if (!cfgPromise) {
-    cfgPromise = fetch("/theme/mystic.json").then(r => (r.ok ? r.json() : null)).catch(() => null)
-      .then(c => { styleState.cfg = c || {}; refreshPalette(); return styleState.cfg; });
+    cfgPromise = api("/api/style").catch(() => null)
+      .then(r => {
+        styleState.cfg = (r && r.style) || {};
+        if (r && r.enabled === false) {
+          styleState.locked = true;
+          if (styleState.mode !== "plain") setStyleMode("plain", { save: false });
+        }
+        document.querySelectorAll(".style-toggle").forEach(b => { b.hidden = styleState.locked; });
+        refreshPalette();
+        return styleState.cfg;
+      });
   }
   return cfgPromise;
 }
@@ -358,7 +397,7 @@ export function connectSSE(badge, onEvent) {
       setTimeout(() => badge && badge.classList.remove("flash"), 900);
       onEvent && onEvent(data);
     };
-    ["graph_changed", "gate1_approved", "message"].forEach(t => es.addEventListener(t, handler));
+    ["graph_changed", "gate1_approved", "collections_changed", "message"].forEach(t => es.addEventListener(t, handler));
     es.onerror = () => {
       set("down", "Reconnecting…");
       es.close();
@@ -375,15 +414,42 @@ export function connectSSE(badge, onEvent) {
   return () => es && es.close();
 }
 
+// The collection picker in the top bar, with a link to configure the chosen collection.
+async function mountCollectionPicker(bar) {
+  const nav = bar.querySelector(".nav");
+  if (nav && !nav.querySelector('[data-page="collections"]')) {
+    nav.append(el("a", { href: "/collections", "data-page": "collections" }, "Collections"));
+  }
+  let info;
+  try { info = await api("/api/collections"); } catch { return; }
+  collectionState.info = info;
+  if (info.stale) { setCollection(null); return; }
+  if (!info.collections.length) return;  // a workspace without collections: nothing to choose
+  const sel = el("select", { class: "collection-picker", "aria-label": "Collection", title: "Collection: the sources every page is narrowed to" },
+    ...info.collections.map(c => el("option", { value: c.id }, `${c.title} (${c.source_count})`)),
+    el("option", { value: info.all }, `All collections (${info.sources.length})`));
+  sel.value = info.current;
+  sel.addEventListener("change", () => setCollection(sel.value));
+  const cfg = el("a", { class: "collection-config", href: `/collections?id=${encodeURIComponent(info.current)}`,
+    title: "Configure this collection: its sources and its mystical style", "aria-label": "Configure collection" }, "⚙");
+  cfg.hidden = info.current === info.all;
+  const box = el("span", { class: "collection-box" }, sel, cfg);
+  const chip = bar.querySelector("#ws-chip");
+  if (chip) chip.after(box); else bar.append(box);
+}
+
 export async function initTopbar(active) {
   document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("active", a.dataset.page === active));
   const bar = document.querySelector(".topbar");
   if (bar && !bar.querySelector(".style-toggle")) {
     const b = el("button", { type: "button", class: "style-toggle", onclick: () => setStyleMode(isMystic() ? "plain" : "mystic") });
     syncToggle(b);
+    b.hidden = styleState.locked;
     const pill = bar.querySelector("#health-pill");
     if (pill) bar.insertBefore(b, pill); else bar.append(b);
   }
+  if (bar && !bar.querySelector(".collection-box")) await mountCollectionPicker(bar);
+  bar && bar.querySelectorAll('.nav a[data-page="collections"]').forEach(a => a.classList.toggle("active", active === "collections"));
   mysticConfig().then(() => { if (isMystic()) window.dispatchEvent(new CustomEvent("kumo-style", { detail: styleState })); });
   try {
     const st = await api("/api/status");

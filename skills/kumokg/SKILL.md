@@ -85,14 +85,16 @@ Do not narrate each poll.
 ## Use the graph  -> `references/04-gate2-chat-and-mcp.md`
 
 ```
-$KG query "<question>" --workspace <ws> --mode local|ppr|lazy-global [--as-of 2024-01-01]
+$KG query "<question>" --workspace <ws> --mode local|ppr|lazy-global [--as-of 2024-01-01] [--collection <id>]
+$KG collections --workspace <ws> [--set <id> --source <doc_id|file> ... | --delete <id>]   # named groups of sources
 $KG patch supersede-edge --edge-id <id> --target <node> --valid-from <date> --quote "<verbatim>" --workspace <ws>
 $KG studio --workspace <ws> --no-block --port 8765       # live Explorer (SSE refresh on patch)
 $KG serve-mcp --workspace <ws>                           # needs: uv run --extra mcp ...
 ```
 Answer from `context` and cite its `[source p.N]` markers. Corrections always go through `patch`
 with a quote; history is preserved (`valid_to`, `superseded_by`). Studio styling (`--theme`, the Plain / Mystical
-switch, `mystic.json`, `.kumokg/source-titles.json`) is in reference 04.
+switch, `mystic.json`, `.kumokg/source-titles.json`) and collections (`.kumokg/collections.json`: narrow the Studio,
+`query` and MCP to some sources) are in reference 04.
 
 ## Export + eval  -> `references/05-export-targets-and-eval.md`
 

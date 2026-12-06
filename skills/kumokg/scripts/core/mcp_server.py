@@ -25,31 +25,48 @@ class KGTools:
         ws.require()
         self.ws = ws
 
+    def kg_collections(self) -> dict[str, Any]:
+        """The collections (named groups of sources, e.g. one tradition or one author's reading) and the default.
+        Pass a collection id to the other tools to answer only from those sources; "all" means every source."""
+        from .collection import summary
+
+        return summary(self.ws)
+
     def kg_query(self, question: str, mode: str = "local", hops: int = 2, as_of: str | None = None,
-                 max_tokens: int = 1500) -> dict[str, Any]:
-        """Answer a question from the local graph (mode: local | ppr | lazy-global). Returns compact grounded context."""
+                 max_tokens: int = 1500, collection: str | None = None) -> dict[str, Any]:
+        """Answer a question from the local graph (mode: local | ppr | lazy-global). Returns compact grounded context.
+        `collection` limits the answer to that collection's sources (see kg_collections; default: the workspace default)."""
         from .retrieval import query
 
-        return query(self.ws, question, mode=mode, hops=hops, as_of=as_of, max_tokens=max_tokens, fmt="compact")
+        return query(self.ws, question, mode=mode, hops=hops, as_of=as_of, max_tokens=max_tokens, fmt="compact",
+                     collection=collection)
 
-    def kg_ppr_multihop(self, question: str, hops: int = 3, as_of: str | None = None, max_tokens: int = 1500) -> dict[str, Any]:
-        """Ontology-constrained Personalised PageRank multi-hop retrieval with explicit paths and verbatim provenance."""
+    def kg_ppr_multihop(self, question: str, hops: int = 3, as_of: str | None = None, max_tokens: int = 1500,
+                        collection: str | None = None) -> dict[str, Any]:
+        """Ontology-constrained Personalised PageRank multi-hop retrieval with explicit paths and verbatim provenance.
+        `collection` limits it to that collection's sources (see kg_collections)."""
         from .retrieval import query
 
-        res = query(self.ws, question, mode="ppr", hops=hops, as_of=as_of, max_tokens=max_tokens, fmt="json")
+        res = query(self.ws, question, mode="ppr", hops=hops, as_of=as_of, max_tokens=max_tokens, fmt="json",
+                    collection=collection)
         return {k: res.get(k) for k in ("mode", "question", "as_of", "seeds", "paths", "edges", "latency_ms", "tokens_estimate")}
 
-    def kg_get_evidence(self, item_id: str) -> dict[str, Any]:
-        """Full provenance (quotes, table cells, JSON pointers, notebook cells, image refs) for a node or edge id."""
+    def kg_get_evidence(self, item_id: str, collection: str | None = None) -> dict[str, Any]:
+        """Full provenance (quotes, table cells, JSON pointers, notebook cells, image refs) for a node or edge id.
+        `collection` keeps only evidence from that collection's sources."""
+        from .collection import load_graph
         from .retrieval import GraphIndex
 
-        return GraphIndex(self.ws).evidence_for(item_id)
+        return GraphIndex(self.ws, graph=load_graph(self.ws, collection)).evidence_for(item_id)
 
-    def kg_time_travel(self, as_of: str, entity: str | None = None, limit: int = 60) -> dict[str, Any]:
-        """Facts that were valid at ``as_of`` (ISO date/time), optionally restricted to one entity name or id."""
+    def kg_time_travel(self, as_of: str, entity: str | None = None, limit: int = 60,
+                       collection: str | None = None) -> dict[str, Any]:
+        """Facts that were valid at ``as_of`` (ISO date/time), optionally restricted to one entity name or id
+        and to one collection's sources."""
+        from .collection import load_graph
         from .retrieval import GraphIndex, active_edges
 
-        gi = GraphIndex(self.ws)
+        gi = GraphIndex(self.ws, graph=load_graph(self.ws, collection))
         edges = active_edges(gi.graph, as_of)
         if entity:
             ids = {entity} if entity in gi.nodes else set(gi.seeds(entity, limit=3))
@@ -77,7 +94,7 @@ class KGTools:
         return {"target": target, "out_dir": res["out_dir"], "parity": res["parity"], "files": [f["path"] for f in res["files"]]}
 
 
-TOOL_NAMES = ("kg_query", "kg_ppr_multihop", "kg_get_evidence", "kg_time_travel", "kg_patch", "kg_doctor", "kg_export")
+TOOL_NAMES = ("kg_collections", "kg_query", "kg_ppr_multihop", "kg_get_evidence", "kg_time_travel", "kg_patch", "kg_doctor", "kg_export")
 
 
 def _server_class():

@@ -518,3 +518,53 @@ def test_epigraph_quotes_evidence_and_source_titles(server, reviewed_ws):
     (ws.p("source-titles.json")).write_text(json.dumps({s.name: "A Titled Edition (1650)"}), encoding="utf-8")
     assert ws.source_names()[s.doc_id] == "A Titled Edition (1650)"
     assert all(ws.source_names()[x.doc_id] == x.name for x in m.sources[1:])
+
+
+def test_collections_narrow_graph_api_query_and_style(server, reviewed_ws):
+    """Collections (core.collection): a named group of sources narrows every read API, query and MCP tool to what
+    those sources say, with only their evidence; "all" is unfiltered and plain."""
+    from core import collection as col
+    from core.mcp_server import KGTools
+    from core.retrieval import query
+
+    ws = reviewed_ws
+    patcher.auto_decide(ws)
+    patcher.commit(ws)
+    g = ws.load_graph()
+    docs = sorted({ev.doc_id for e in g.edges for ev in e.evidence})
+    assert len(docs) >= 2
+    one = docs[0]
+    with client(server) as c:
+        assert c.get("/api/collections").json()["current"] == "all"  # no collections yet: everything
+        r = c.post("/api/collections/save", json={"item": {"id": "first", "title": "First", "sources": [one],
+                                                            "style": {"epigraph": {"min": 10}}}, "make_default": True})
+        assert r.status_code == 200, r.text
+        assert c.post("/api/collections/save", json={"item": {"id": "all"}}).status_code == 400  # reserved
+        assert c.post("/api/collections/save", json={"item": {"id": "x", "style": {"bogus": 1}}}).status_code == 400
+        info = c.get("/api/collections").json()
+        assert info["default"] == info["current"] == "first" and info["collections"][0]["source_count"] == 1
+        assert next(s for s in info["sources"] if s["doc_id"] == one)["collections"] == ["first"]
+        full = c.get("/api/graph", params={"collection": "all"}).json()
+        part = c.get("/api/graph").json()  # the default collection
+        assert 0 < len(part["edges"]) < len(full["edges"])
+        assert part == c.get("/api/graph", params={"collection": "first"}).json()
+        for e in part["edges"]:
+            ev = c.get(f"/api/evidence/{e['id']}").json()["evidence"]
+            assert ev and all(x["doc_id"] == one for x in ev)
+        assert c.get("/api/graph", params={"collection": "nope"}).status_code == 400
+        assert c.get("/api/collections", params={"collection": "nope"}).json()["stale"] is True
+        st = c.get("/api/style").json()
+        assert st["enabled"] and st["style"]["epigraph"] == {"min": 10}
+        assert c.get("/api/style", params={"collection": "all"}).json()["enabled"] is False
+        assert c.get("/collections").status_code == 200
+        assert c.post("/api/collections/delete", json={"id": "first"}).status_code == 200
+        assert c.get("/api/collections").json()["current"] == "all"
+    # the same narrowing for queries, the CLI and MCP
+    col.upsert(ws, {"id": "first", "sources": [one]})
+    q = query(ws, "anything", fmt="json", collection="first")
+    assert all(ev.doc_id == one for e in col.load_graph(ws, "first").edges for ev in e.evidence)
+    assert set(q.get("edge_ids", [x["id"] for x in q.get("edges", [])])) <= {e.id for e in col.load_graph(ws, "first").edges}
+    tools = KGTools(ws)
+    assert tools.kg_collections()["collections"][0]["id"] == "first"
+    with pytest.raises(ValueError):
+        tools.kg_query("anything", collection="nope")

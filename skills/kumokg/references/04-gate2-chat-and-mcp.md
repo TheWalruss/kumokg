@@ -33,6 +33,7 @@ $KG query "How is Alice connected to the Queen of Hearts?" --workspace <ws> --mo
 Answer template: state the answer, then each supporting fact with its quote and the `[source p.N]` citation from
 `context`. If `context` lacks the fact, say the graph does not contain it; never fill gaps from memory.
 Use `--as-of YYYY-MM-DD` (or an ISO datetime) for "as of" / historical questions.
+Use `--collection <id>` to answer only from one collection's sources (see Collections below).
 
 ## Patches (chat corrections)
 
@@ -159,12 +160,41 @@ sky, threads and labels take their colours from `--mystic-sky`, `--mystic-nebula
 **Source titles.** An optional `.kumokg/source-titles.json` (`{"<doc_id or file name>": "Title"}`) names sources by
 title instead of file name everywhere the Studio, search and citations name them.
 
+## Collections
+
+A collection is a named group of sources, such as one tradition or the books one author is known to have read. A
+source can belong to several. They are stored in `.kumokg/collections.json` (`core/collection.py`):
+
+```json
+{"default": "hermetica",
+ "collections": [{"id": "hermetica", "title": "Hermetica", "description": "...", "sources": ["<doc_id or file name>"],
+                  "mystic": true, "style": {"backdrops": {}, "plates": [], "epigraph": {}, "classColors": {}}}]}
+```
+
+Choosing a collection narrows the graph to what its sources say: an edge stays when some of its evidence comes from
+them, with only that evidence, so every quote and citation stays inside the collection; nodes stay with their edges or
+their own evidence there. The reserved id `all` is every source, unfiltered. Without a collection, the default is used
+(`all` when the workspace has none).
+
+- **Studio.** Every page has a collection picker in the top bar. The choice lasts for the browser session, across
+  pages and queries, until it is changed (`?collection=<id>` in a URL sets it). The Collections page (`/collections`)
+  creates and deletes collections, assigns sources, and overrides the theme's `mystic.json` keys (`backdrops`, `plates`,
+  `epigraph`, `classColors`, `glyphs`, `threads`) per collection; images come from the theme folder, and a
+  `credits.json` beside them (`{"file.jpg": {"credit": "...", "href": "..."}}`) supplies each one's credit. `"mystic":
+  false` keeps a collection plain; `all` is always plain and has no settings. The health scorecard stays whole-workspace.
+- **CLI.** `$KG collections --workspace <ws>` lists them; `--set <id> [--title ..] [--source <doc_id|file> ..]
+  [--all-sources] [--add] [--default]` creates or updates one; `--delete <id>` removes one. `$KG query ... --collection <id>`.
+- **MCP.** `kg_collections` lists them; `kg_query`, `kg_ppr_multihop`, `kg_get_evidence` and `kg_time_travel` take
+  `collection`. An agent that should answer as one author or tradition (a "ghost" persona) passes its collection on
+  every call, and several such agents can debate, each grounded in its own sources.
+
 ## MCP server
 
 ```
 uv run --project <skill_dir> --extra mcp kumokg serve-mcp --workspace <ws>
 ```
-Tools: `kg_query`, `kg_ppr_multihop`, `kg_get_evidence`, `kg_time_travel`, `kg_patch`, `kg_doctor`, `kg_export`.
+Tools: `kg_collections`, `kg_query`, `kg_ppr_multihop`, `kg_get_evidence`, `kg_time_travel`, `kg_patch`, `kg_doctor`,
+`kg_export`. The read tools take an optional `collection` (see Collections).
 Register it in the harness MCP config with that command; without the extra the CLI exits 2 with an install hint.
 
 ## Doctor
