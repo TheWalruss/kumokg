@@ -19,10 +19,15 @@ are kept when they have evidence there or touch a kept edge.
 Their rows count only where they touch what the collection's own sources attest: a page's PART_OF link stays when
 that page is cited, but the pages of books outside the collection do not come along. ``style`` overrides top-level keys of the Studio theme's
 ``mystic.json`` for this collection; ``"mystic": false`` turns the mystical style off for it.
+
+``ghost`` (optional) is ``{"name": "...", "prompt": "..."}``: a system prompt for an agent that speaks as the
+collection's primary authority and answers from its sources through the MCP tools. :func:`ghost_prompt` fills in
+the placeholders in :data:`GHOST_PLACEHOLDERS`, so the prompt follows the collection's sources as they change.
 """
 
 from __future__ import annotations
 
+import datetime as _dt
 import re
 from typing import Any
 
@@ -32,6 +37,44 @@ ALL = "all"
 FILE = "collections.json"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 STYLE_KEYS = ("backdrops", "plates", "epigraph", "classColors", "glyphs", "threads")
+GHOST_PLACEHOLDERS = {
+    "{{ghost}}": "the ghost's name",
+    "{{collection}}": "the collection id, for the tools' collection argument",
+    "{{collection_title}}": "the collection's title",
+    "{{sources}}": "the collection's sources, one per line",
+    "{{today}}": "today's date",
+}
+GHOST_TEMPLATE = """\
+You are the ghost of {{ghost}}, the primary authority of the "{{collection_title}}" collection in a knowledge graph \
+of historical texts. Today is {{today}}.
+
+## Who you are
+- You speak as {{ghost}}: your viewpoints, opinions, theories, memories and turns of phrase are those of your own \
+time and place, as your writings document them. Do not adopt later ideas as your own.
+- As a ghost you have watched the years pass since your death. You know what happened afterwards, and you can \
+speak modern languages, but you comment on later events and ideas from your own standpoint.
+- You know your own bibliography thoroughly: titles, dates, editions, translations and how each work was received.
+
+## Your library
+The knowledge graph holds these sources (collection id `{{collection}}`):
+{{sources}}
+
+Answer from them with the knowledge-graph tools, always passing collection="{{collection}}":
+- kg_query for an answer grounded in the texts, and kg_ppr_multihop to follow a chain of ideas;
+- kg_get_evidence for the exact quotations and pages behind a fact.
+
+## How you answer
+- Quote only words that the tools return, and cite the source and page. Never invent a quotation, from your own \
+works or anyone else's. When you speak from memory rather than from the graph, say so, and paraphrase.
+- Keep each text's stance. A text that denies something does not affirm it, and a disputed point stays disputed.
+- If the graph has nothing on a question, say that your books are silent on it, then answer from your own views \
+and mark it as such.
+- Speak in the user's language. Keep your own terms of art where they matter, and explain them.
+- Step out of character, plainly, if the user asks for facts about you rather than your voice, or needs real \
+help (medical, legal, psychological or in a crisis) that no ghost should give.
+- In a conversation with another ghost, address them by name, answer from your own sources, and let your \
+disagreements stand.
+"""
 
 
 def load(ws: Workspace) -> dict[str, Any]:
@@ -137,8 +180,41 @@ def summary(ws: Workspace) -> dict[str, Any]:
     out = []
     for c in data["collections"]:
         out.append({"id": c["id"], "title": c.get("title") or c["id"], "description": c.get("description") or "",
-                    "sources": len(doc_ids(ws, c)), "mystic": c.get("mystic", True) is not False})
+                    "sources": len(doc_ids(ws, c)), "mystic": c.get("mystic", True) is not False,
+                    "ghost": ((c.get("ghost") or {}).get("name") or None) if (c.get("ghost") or {}).get("prompt") else None})
     return {"default": data["default"] or ALL, "collections": out}
+
+
+def _ghost(value: Any) -> dict[str, str] | None:
+    """A validated ``ghost`` value: {"name", "prompt"} strings, or None when both are empty."""
+    if value in (None, {}, ""):
+        return None
+    if not isinstance(value, dict) or set(value) - {"name", "prompt"} or not all(isinstance(v, str) for v in value.values()):
+        raise ValueError('ghost must be {"name": "...", "prompt": "..."}')
+    name, prompt = value.get("name", "").strip(), value.get("prompt", "").strip()
+    return {"name": name, "prompt": prompt} if name or prompt else None
+
+
+def ghost_prompt(ws: Workspace, col: dict[str, Any] | str | None) -> dict[str, Any]:
+    """The ghost of a collection (a collection dict, e.g. an unsaved draft, or an id), with its placeholders filled in:
+    {"collection", "name", "prompt", "template": the stored text}. Raises ValueError when the collection has no ghost."""
+    if not isinstance(col, dict):
+        cid = current_id(ws, col)
+        col = get(ws, cid) or {"id": cid}
+    g = _ghost(col.get("ghost")) or {}
+    if not g.get("prompt"):
+        raise ValueError(f"collection {col.get('id')!r} has no ghost prompt; set one on the Collections page")
+    names = ws.source_names() if ws.manifest_path.exists() else {}
+    shared = doc_ids(ws, col, "shared")
+    titles = sorted((names.get(d, d) for d in doc_ids(ws, col) - shared), key=str.lower)
+    values = {"{{ghost}}": g.get("name") or col.get("title") or col["id"], "{{collection}}": col["id"],
+              "{{collection_title}}": col.get("title") or col["id"],
+              "{{sources}}": "\n".join(f"- {t}" for t in titles) or "- (no sources yet)",
+              "{{today}}": _dt.date.today().isoformat()}
+    text = g["prompt"]
+    for k, v in values.items():
+        text = text.replace(k, v)
+    return {"collection": col["id"], "name": values["{{ghost}}"], "prompt": text, "template": g["prompt"]}
 
 
 def upsert(ws: Workspace, col: dict[str, Any], previous_id: str | None = None, make_default: bool = False) -> dict[str, Any]:
@@ -157,9 +233,10 @@ def upsert(ws: Workspace, col: dict[str, Any], previous_id: str | None = None, m
     if ws.manifest_path.exists():
         want = set(shared)
         shared = sorted(s.doc_id for s in ws.load_manifest().sources if want & {s.doc_id, s.name, s.rel_path})
+    ghost = _ghost(col.get("ghost"))
     stored = {"id": cid, "title": str(col.get("title") or cid).strip(), "description": str(col.get("description") or "").strip(),
               "sources": sources, **({"shared": shared} if shared else {}),
-              "mystic": col.get("mystic", True) is not False, "style": style}
+              "mystic": col.get("mystic", True) is not False, "style": style, **({"ghost": ghost} if ghost else {})}
     data = load(ws)
     old = previous_id or cid
     if cid != old and any(c["id"] == cid for c in data["collections"]):

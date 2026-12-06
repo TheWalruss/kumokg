@@ -580,3 +580,43 @@ def test_collections_narrow_graph_api_query_and_style(server, reviewed_ws):
     assert {x.id for x in col.filter_graph(g, {"own"}).nodes} == {"a", "page1"}
     with pytest.raises(ValueError):
         tools.kg_query("anything", collection="nope")
+
+
+def test_collection_ghost_prompt_is_stored_filled_in_and_served(server, reviewed_ws):
+    """A collection's ghost ({"name", "prompt"}) is kept through save, its placeholders are filled in with the
+    collection's own sources, and it reaches agents as the kg_ghost tool and the MCP "ghost" prompt."""
+    from core import collection as col
+    from core.mcp_server import KGTools
+
+    ws = reviewed_ws
+    src = ws.load_manifest().sources[0]
+    title = ws.source_names().get(src.doc_id, src.name)
+    prompt = "You are {{ghost}} of {{collection_title}} ({{collection}}), {{today}}.\n{{sources}}\n{{unknown}}"
+    with client(server) as c:
+        info = c.get("/api/collections").json()
+        assert "{{sources}}" in info["ghost_template"] and "{{ghost}}" in info["ghost_placeholders"]
+        item = {"id": "lib", "title": "The Library", "sources": [src.doc_id], "ghost": {"name": "A Sage", "prompt": prompt}}
+        draft = c.post("/api/ghost/preview", json={"item": item}).json()  # before saving
+        assert draft["prompt"].startswith("You are A Sage of The Library (lib), ") and f"- {title}" in draft["prompt"]
+        assert draft["prompt"].endswith("{{unknown}}") and draft["template"] == prompt
+        assert c.post("/api/collections/save", json={"item": item}).status_code == 200
+        assert c.get("/api/collections").json()["collections"][0]["ghost"] == {"name": "A Sage", "prompt": prompt}
+        assert c.get("/api/ghost", params={"collection": "lib"}).json()["prompt"] == draft["prompt"]
+        bad = {**item, "ghost": {"name": "x", "voice": "y"}}
+        assert c.post("/api/collections/save", json={"item": bad}).status_code == 400
+        assert c.post("/api/collections/save", json={"item": {"id": "plain", "sources": [src.doc_id]}}).status_code == 200
+        assert c.get("/api/ghost", params={"collection": "plain"}).status_code == 400  # no ghost
+    assert "ghost" not in col.get(ws, "plain")
+    tools = KGTools(ws)
+    assert {x["id"]: x["ghost"] for x in tools.kg_collections()["collections"]} == {"lib": "A Sage", "plain": None}
+    assert tools.kg_ghost("lib")["name"] == "A Sage"
+    try:
+        from core.mcp_server import build_server
+        server_ = build_server(ws)
+    except Exception:  # the optional [mcp] extra is not installed
+        return
+    import asyncio
+
+    assert [p.name for p in asyncio.run(server_.list_prompts())] == ["ghost"]
+    got = asyncio.run(server_.get_prompt("ghost", {"collection": "lib"}))
+    assert got.messages[0].content.text == tools.kg_ghost("lib")["prompt"]

@@ -525,6 +525,11 @@ details > summary { cursor: pointer; color: var(--accent); }
 .src-list { display: flex; flex-direction: column; max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: var(--r); }
 .src-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--border); cursor: pointer; }
 .src-row:last-child { border-bottom: 0; }
+.ghost-body { display: flex; flex-direction: column; gap: 10px; }
+.ghost-body .field input { max-width: 420px; }
+.ghost-prompt { width: 100%; min-height: 260px; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; resize: vertical; }
+.ghost-preview { white-space: pre-wrap; max-height: 420px; overflow: auto; margin: 0; padding: 10px 12px; font-family: var(--mono);
+  font-size: 12.5px; line-height: 1.5; border: 1px solid var(--border); border-radius: var(--r); }
 .src-row:hover { background: var(--accent-weak); }
 .style-sec { border: 1px solid var(--border); border-radius: var(--r); padding: 10px 14px 14px; margin: 0 0 12px; }
 .style-sec legend { padding: 0 6px; font-weight: 600; }
