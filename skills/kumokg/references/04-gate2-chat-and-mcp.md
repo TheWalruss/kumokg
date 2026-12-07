@@ -158,7 +158,10 @@ sky, threads and labels take their colours from `--mystic-sky`, `--mystic-nebula
 `--mystic-label-bg`, `--mystic-label-line` and `--mystic-label-font`.
 
 **Source titles.** An optional `.kumokg/source-titles.json` (`{"<doc_id or file name>": "Title"}`) names sources by
-title instead of file name everywhere the Studio, search and citations name them.
+title instead of file name everywhere the Studio, search and citations name them. An optional
+`.kumokg/source-links.json` (`{"<doc_id or file name>": "https://example.org/book?page={page}"}`) gives each source a
+link: citations from the read tools (`kg_query`'s facts, `kg_ppr_multihop`'s edges, `kg_get_evidence`) then carry a
+`url` with the cited page filled in, so an agent can link what it quotes.
 
 ## Collections
 

@@ -202,6 +202,8 @@ def test_gate2_candidates_inspector_decide_commit_and_sse(server, reviewed_ws):
             again = c.get("/api/candidates").json()
             assert again["decided"] == len(decisions) and again["graph_exists"]
             assert c.get("/", follow_redirects=False).headers["location"] == "/explorer"
+            # a link that names a collection keeps it through the redirect
+            assert c.get("/?collection=all", follow_redirects=False).headers["location"] == "/explorer?collection=all"
     finally:
         sse.close()
     assert read_json(ws.calibration_path)["negative_examples"][0]["object"] == "Munich"
@@ -620,3 +622,27 @@ def test_collection_ghost_prompt_is_stored_filled_in_and_served(server, reviewed
     assert [p.name for p in asyncio.run(server_.list_prompts())] == ["ghost"]
     got = asyncio.run(server_.get_prompt("ghost", {"collection": "lib"}))
     assert got.messages[0].content.text == tools.kg_ghost("lib")["prompt"]
+
+
+def test_source_links_give_citations_a_page_url(reviewed_ws):
+    """`.kumokg/source-links.json` ({"<doc_id or file>": "https://...?page={page}"}) adds a `url` to every citation
+    from that source, with the page filled in, in edge info, evidence and the compact query context."""
+    from core.ir import write_json
+    from core.retrieval import GraphIndex
+
+    ws = reviewed_ws
+    patcher.auto_decide(ws)
+    patcher.commit(ws)
+    e = next(e for e in ws.load_graph().edges if e.evidence and e.evidence[0].kind == "text")
+    ev = e.evidence[0]
+    src = next(s for s in ws.load_manifest().sources if s.doc_id == ev.doc_id)
+    write_json(ws.p("source-links.json"), {src.name: "https://example.org/book/1?page={page}"})
+    gi = GraphIndex(ws)
+    want = f"https://example.org/book/1?page={ev.page_no}" if ev.page_no else "https://example.org/book/1"
+    assert gi.edge_info(e)["url"] == want
+    assert gi.evidence_for(e.id)["evidence"][0]["url"] == want
+    other = next((x for x in gi.graph.edges if x.evidence and x.evidence[0].doc_id != src.doc_id), None)
+    if other is not None:
+        assert "url" not in gi.edge_info(other)
+    write_json(ws.p("source-links.json"), {})
+    assert "url" not in GraphIndex(ws).edge_info(e)

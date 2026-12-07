@@ -381,7 +381,8 @@ class Handler(BaseHTTPRequestHandler):
         self.collection = qs.get("collection") or None
         try:
             if path == "/":
-                return self._redirect(self._default_page())
+                # keep the query, so a link such as /?collection=jung opens that collection
+                return self._redirect(self._default_page() + (f"?{url.query}" if url.query else ""))
             if path in PAGES:
                 return self._static(PAGES[path])
             if path.startswith("/assets/"):

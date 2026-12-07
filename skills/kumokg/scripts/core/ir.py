@@ -776,6 +776,15 @@ class Workspace:
         titles = read_json(self.p("source-titles.json"), None) or {}
         return {s.doc_id: titles.get(s.doc_id) or titles.get(s.name) or s.name for s in m.sources}
 
+    def source_links(self, m: Manifest | None = None) -> dict[str, str]:
+        """doc_id -> a link to the source online, from the optional `.kumokg/source-links.json`
+        ({"<doc_id or file name>": "https://example.org/book?page={page}"}); `{page}` is filled with a citation's page."""
+        links = read_json(self.p("source-links.json"), None) or {}
+        if not links:
+            return {}
+        m = m or self.load_manifest()
+        return {s.doc_id: u for s in m.sources if (u := links.get(s.doc_id) or links.get(s.name))}
+
     def save_manifest(self, m: Manifest) -> None:
         m.updated_at = utcnow_iso()
         write_json(self.manifest_path, m)

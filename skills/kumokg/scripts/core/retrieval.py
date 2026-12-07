@@ -61,6 +61,22 @@ def active_edges(graph: Graph, as_of: str | None = None, include_superseded: boo
     return [e for e in graph.edges if e.active_at(as_of)]
 
 
+def _evidence_url(ev: Any, links: dict[str, str]) -> str | None:
+    """A link to the evidence online (see Workspace.source_links), with its page filled in when the link takes one."""
+    url = links.get(ev.doc_id)
+    if not url:
+        return None
+    page = getattr(ev, "page_no", None)
+    if "{page}" in url:
+        return url.replace("{page}", str(page)) if page else url.split("?", 1)[0]
+    return url
+
+
+def _cite(info: dict[str, Any]) -> str:
+    """A fact's citation for compact context: "<source> p.N", with its link when the source has one."""
+    return " ".join(x for x in (info.get("citation", ""), info.get("url")) if x)
+
+
 def _evidence_ref(ev: Any, docs: dict[str, str]) -> str:
     name = docs.get(ev.doc_id, ev.doc_id)
     if ev.kind == "text" and ev.page_no:
@@ -87,6 +103,7 @@ class GraphIndex:
         self.store = GraphStore(ws.sqlite_path)
         m = ws.load_manifest() if ws.exists() else None
         self.docs = ws.source_names(m) if m else {}
+        self.links = ws.source_links(m) if m else {}
         self._alias_index: list[tuple[str, str]] | None = None
 
     # seeds -------------------------------------------------------------------------------
@@ -140,6 +157,8 @@ class GraphIndex:
             q = " ".join(evidence_text(ev).split())
             out["quote"] = q[:quote_chars] + ("…" if len(q) > quote_chars else "")
             out["citation"] = _evidence_ref(ev, self.docs)
+            if url := _evidence_url(ev, self.links):
+                out["url"] = url
             out["evidence_kind"] = ev.kind
         if score is not None:
             out["score"] = round(score, 5)
@@ -155,7 +174,7 @@ class GraphIndex:
             lines.append("Facts:")
             for e in result["edges"]:
                 when = f" [{e['valid_from'] or '…'} → {e['valid_to'] or 'now'}]" if (e.get("valid_from") or e.get("valid_to")) else ""
-                lines.append(f"- {e['source_name']} -{e['type']}-> {e['target_name']}{when}  «{e.get('quote', '')}» [{e.get('citation', '')}]")
+                lines.append(f"- {e['source_name']} -{e['type']}-> {e['target_name']}{when}  «{e.get('quote', '')}» [{_cite(e)}]")
         if result.get("paths"):
             lines.append("Paths: " + " | ".join(" → ".join(self.nodes[n].canonical_name for n in p if n in self.nodes) for p in result["paths"][:4]))
         return "\n".join(lines)
@@ -172,7 +191,7 @@ class GraphIndex:
         out, used = [], reserved
         for e, s in edges:
             info = self.edge_info(e, s)
-            cost = est_tokens(f"- {info['source_name']} -{info['type']}-> {info['target_name']} «{info.get('quote', '')}» [{info.get('citation', '')}]")
+            cost = est_tokens(f"- {info['source_name']} -{info['type']}-> {info['target_name']} «{info.get('quote', '')}» [{_cite(info)}]")
             if used + cost > max_tokens and out:
                 break
             used += cost
@@ -390,6 +409,8 @@ class GraphIndex:
             d = ev.model_dump(mode="json")
             d["source_name"] = self.docs.get(ev.doc_id, ev.doc_id)
             d["citation"] = _evidence_ref(ev, self.docs)
+            if url := _evidence_url(ev, self.links):
+                d["url"] = url
             if ev.kind == "text" and ev.chunk_id in chunks:
                 text = chunks[ev.chunk_id].text
                 from .worker_pool import find_span
