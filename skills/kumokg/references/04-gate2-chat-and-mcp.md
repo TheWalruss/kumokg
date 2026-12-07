@@ -191,26 +191,29 @@ The reserved id `all` is every source, unfiltered. Without a collection, the def
 - **CLI.** `$KG collections --workspace <ws>` lists them; `--set <id> [--title ..] [--source <doc_id|file> ..]
   [--all-sources] [--add] [--default]` creates or updates one; `--delete <id>` removes one. `$KG query ... --collection <id>`.
 - **MCP.** `kg_collections` lists them; `kg_query`, `kg_ppr_multihop`, `kg_get_evidence` and `kg_time_travel` take
-  `collection`. An agent that should answer as one author or tradition (a "ghost" persona) passes its collection on
+  `collection`. An agent that should answer as one author or tradition (a persona ex libris) passes its collection on
   every call, and several such agents can debate, each grounded in its own sources.
-- **Ghosts.** A collection may carry `"ghost": {"name": "...", "prompt": "..."}`: the system prompt of an agent that
-  speaks as its primary authority (the author whose library it is, or the figure a tradition is named after) and
-  answers from its sources. The prompt may use `{{ghost}}`, `{{collection}}`, `{{collection_title}}`, `{{sources}}`
-  (the collection's own sources, one per line) and `{{today}}`, filled in when it is used, so it follows the
-  collection as sources are added. The Collections page edits, previews and copies it, starting from a template
-  (`GHOST_TEMPLATE`: period voice, aware of later history, quotes only what the tools return, keeps each text's stance,
-  steps out of character for real-world help). Agents get it from the MCP server as the `ghost` prompt (argument:
-  the collection id; a slash command in Claude Code, `/mcp__<server>__ghost <id>`) or the `kg_ghost` tool;
-  `kg_collections` names each collection's ghost. In the Studio: `GET /api/ghost?collection=<id>`, and `POST
-  /api/ghost/preview` with `{"item": {...}}` for an unsaved draft.
+- **Personas ex libris.** A collection may carry `"persona": {"name": "...", "prompt": "..."}`: the system prompt of
+  an agent that gives voice to its primary authority (the author whose library it is, or the figure a tradition is
+  named after) as their own works and what was written about them preserve it, and answers from its sources. Like the
+  actor's mask (*persona*, that through which the voice sounds), it does not claim to be the person, which suits
+  figures who cannot be a "ghost" (the Buddha) as well as historical authors. The prompt may use `{{persona}}`,
+  `{{collection}}`, `{{collection_title}}`, `{{sources}}` (the collection's own sources, one per line) and `{{today}}`,
+  filled in when it is used, so it follows the collection as sources are added. The Collections page edits, previews
+  and copies it, starting from a template (`PERSONA_TEMPLATE`: period voice, aware of later history, quotes only what
+  the tools return and attributes after the thought, keeps each text's stance, steps out of character for real-world
+  help). Agents get it from the MCP server as the `persona` prompt (argument: the collection id; a slash command in
+  Claude Code, `/mcp__<server>__persona <id>`) or the `kg_persona` tool; `kg_collections` names each collection's
+  persona. In the Studio: `GET /api/persona?collection=<id>`, and `POST /api/persona/preview` with `{"item": {...}}`
+  for an unsaved draft. Collections saved with the earlier key `ghost` (and prompts using `{{ghost}}`) still load.
 
 ## MCP server
 
 ```
 uv run --project <skill_dir> --extra mcp kumokg serve-mcp --workspace <ws>
 ```
-Tools: `kg_collections`, `kg_ghost`, `kg_query`, `kg_ppr_multihop`, `kg_get_evidence`, `kg_time_travel`, `kg_patch`, `kg_doctor`,
-`kg_export`. The read tools take an optional `collection` (see Collections). Prompt: `ghost` (a collection's ghost persona).
+Tools: `kg_collections`, `kg_persona`, `kg_query`, `kg_ppr_multihop`, `kg_get_evidence`, `kg_time_travel`, `kg_patch`, `kg_doctor`,
+`kg_export`. The read tools take an optional `collection` (see Collections). Prompt: `persona` (a collection's persona ex libris).
 Register it in the harness MCP config with that command; without the extra the CLI exits 2 with an install hint.
 
 ## Doctor

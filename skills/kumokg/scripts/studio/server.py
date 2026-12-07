@@ -401,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/link": self.api_link, "/api/sources": self.api_sources, "/api/table": self.api_table,
                 "/api/suggest": self.api_suggest, "/api/paths": self.api_paths, "/api/epigraph": self.api_epigraph,
                 "/api/collections": self.api_collections, "/api/style": self.api_style,
-                "/api/theme-images": self.api_theme_images, "/api/ghost": self.api_ghost,
+                "/api/theme-images": self.api_theme_images, "/api/persona": self.api_persona,
             }
             if path in api:
                 return api[path](qs)
@@ -438,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/export": self.api_export, "/api/notify": self.api_notify,
                   "/api/contradictions/resolve": self.api_resolve_contradiction, "/api/client-log": self.api_client_log_post,
                   "/api/query": self.api_query, "/api/collections/save": self.api_collection_save,
-                  "/api/collections/delete": self.api_collection_delete, "/api/ghost/preview": self.api_ghost_preview}
+                  "/api/collections/delete": self.api_collection_delete, "/api/persona/preview": self.api_persona_preview}
         if path not in routes:
             return self._error(404, f"no route {path}")
         try:
@@ -860,7 +860,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "default": data["default"] or col.ALL, "current": current, "stale": stale, "all": col.ALL,
                     "collections": [{**c, "source_count": len(members[c["id"]])} for c in data["collections"]],
                     "sources": sorted(sources, key=lambda s: s["title"].lower()),
-                    "ghost_template": col.GHOST_TEMPLATE, "ghost_placeholders": col.GHOST_PLACEHOLDERS})
+                    "persona_template": col.PERSONA_TEMPLATE, "persona_placeholders": col.PERSONA_PLACEHOLDERS})
 
     def api_style(self, qs: dict) -> None:
         """The mystical style's settings for the current collection: the theme's mystic.json with the collection's
@@ -905,20 +905,20 @@ class Handler(BaseHTTPRequestHandler):
         self.state.broadcast({"type": "collections_changed", "id": stored["id"]})
         self._json({"ok": True, "collection": stored})
 
-    def api_ghost(self, qs: dict) -> None:
-        """The current collection's ghost prompt with its placeholders filled in (see core.collection.ghost_prompt)."""
+    def api_persona(self, qs: dict) -> None:
+        """The current collection's persona prompt with its placeholders filled in (see core.collection.persona_prompt)."""
         from core import collection as col
 
-        self._json({"ok": True, **col.ghost_prompt(self.state.ws, self.collection)})
+        self._json({"ok": True, **col.persona_prompt(self.state.ws, self.collection)})
 
-    def api_ghost_preview(self, body: dict) -> None:
-        """The ghost prompt of a collection being edited (body: {"item": {...}}), filled in, before it is saved."""
+    def api_persona_preview(self, body: dict) -> None:
+        """The persona prompt of a collection being edited (body: {"item": {...}}), filled in, before it is saved."""
         from core import collection as col
 
         item = body.get("item") or {}
         if not isinstance(item, dict) or not item.get("id"):
             raise ValueError("item with an id is needed")
-        self._json({"ok": True, **col.ghost_prompt(self.state.ws, item)})
+        self._json({"ok": True, **col.persona_prompt(self.state.ws, item)})
 
     def api_collection_delete(self, body: dict) -> None:
         from core import collection as col

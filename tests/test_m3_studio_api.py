@@ -584,34 +584,41 @@ def test_collections_narrow_graph_api_query_and_style(server, reviewed_ws):
         tools.kg_query("anything", collection="nope")
 
 
-def test_collection_ghost_prompt_is_stored_filled_in_and_served(server, reviewed_ws):
-    """A collection's ghost ({"name", "prompt"}) is kept through save, its placeholders are filled in with the
-    collection's own sources, and it reaches agents as the kg_ghost tool and the MCP "ghost" prompt."""
+def test_collection_persona_prompt_is_stored_filled_in_and_served(server, reviewed_ws):
+    """A collection's persona ex libris ({"name", "prompt"}) is kept through save, its placeholders are filled in with
+    the collection's own sources, and it reaches agents as the kg_persona tool and the MCP "persona" prompt."""
     from core import collection as col
+    from core.ir import write_json
     from core.mcp_server import KGTools
 
     ws = reviewed_ws
     src = ws.load_manifest().sources[0]
     title = ws.source_names().get(src.doc_id, src.name)
-    prompt = "You are {{ghost}} of {{collection_title}} ({{collection}}), {{today}}.\n{{sources}}\n{{unknown}}"
+    prompt = "You are {{persona}} of {{collection_title}} ({{collection}}), {{today}}.\n{{sources}}\n{{unknown}}"
     with client(server) as c:
         info = c.get("/api/collections").json()
-        assert "{{sources}}" in info["ghost_template"] and "{{ghost}}" in info["ghost_placeholders"]
-        item = {"id": "lib", "title": "The Library", "sources": [src.doc_id], "ghost": {"name": "A Sage", "prompt": prompt}}
-        draft = c.post("/api/ghost/preview", json={"item": item}).json()  # before saving
+        assert "{{sources}}" in info["persona_template"] and "{{persona}}" in info["persona_placeholders"]
+        assert "ghost" not in info["persona_template"].replace("a ghost, a spirit", "")
+        item = {"id": "lib", "title": "The Library", "sources": [src.doc_id], "persona": {"name": "A Sage", "prompt": prompt}}
+        draft = c.post("/api/persona/preview", json={"item": item}).json()  # before saving
         assert draft["prompt"].startswith("You are A Sage of The Library (lib), ") and f"- {title}" in draft["prompt"]
         assert draft["prompt"].endswith("{{unknown}}") and draft["template"] == prompt
         assert c.post("/api/collections/save", json={"item": item}).status_code == 200
-        assert c.get("/api/collections").json()["collections"][0]["ghost"] == {"name": "A Sage", "prompt": prompt}
-        assert c.get("/api/ghost", params={"collection": "lib"}).json()["prompt"] == draft["prompt"]
-        bad = {**item, "ghost": {"name": "x", "voice": "y"}}
+        assert c.get("/api/collections").json()["collections"][0]["persona"] == {"name": "A Sage", "prompt": prompt}
+        assert c.get("/api/persona", params={"collection": "lib"}).json()["prompt"] == draft["prompt"]
+        bad = {**item, "persona": {"name": "x", "voice": "y"}}
         assert c.post("/api/collections/save", json={"item": bad}).status_code == 400
         assert c.post("/api/collections/save", json={"item": {"id": "plain", "sources": [src.doc_id]}}).status_code == 200
-        assert c.get("/api/ghost", params={"collection": "plain"}).status_code == 400  # no ghost
-    assert "ghost" not in col.get(ws, "plain")
+        assert c.get("/api/persona", params={"collection": "plain"}).status_code == 400  # no persona
+    assert "persona" not in col.get(ws, "plain")
     tools = KGTools(ws)
-    assert {x["id"]: x["ghost"] for x in tools.kg_collections()["collections"]} == {"lib": "A Sage", "plain": None}
-    assert tools.kg_ghost("lib")["name"] == "A Sage"
+    assert {x["id"]: x["persona"] for x in tools.kg_collections()["collections"]} == {"lib": "A Sage", "plain": None}
+    assert tools.kg_persona("lib")["name"] == "A Sage"
+    # a collection stored under the earlier key "ghost", with a {{ghost}} placeholder, still loads as a persona
+    data = col.load(ws)
+    data["collections"].append({"id": "old", "sources": [src.doc_id], "ghost": {"name": "Hermes", "prompt": "I am {{ghost}}."}})
+    write_json(ws.p(col.FILE), data)
+    assert col.get(ws, "old")["persona"]["name"] == "Hermes" and tools.kg_persona("old")["prompt"] == "I am Hermes."
     try:
         from core.mcp_server import build_server
         server_ = build_server(ws)
@@ -619,9 +626,9 @@ def test_collection_ghost_prompt_is_stored_filled_in_and_served(server, reviewed
         return
     import asyncio
 
-    assert [p.name for p in asyncio.run(server_.list_prompts())] == ["ghost"]
-    got = asyncio.run(server_.get_prompt("ghost", {"collection": "lib"}))
-    assert got.messages[0].content.text == tools.kg_ghost("lib")["prompt"]
+    assert [p.name for p in asyncio.run(server_.list_prompts())] == ["persona"]
+    got = asyncio.run(server_.get_prompt("persona", {"collection": "lib"}))
+    assert got.messages[0].content.text == tools.kg_persona("lib")["prompt"]
 
 
 def test_source_links_give_citations_a_page_url(reviewed_ws):

@@ -1,4 +1,4 @@
-// Collections page: create collections (named groups of sources), assign sources to them, write each one's ghost
+// Collections page: create collections (named groups of sources), assign sources to them, write each one's persona
 // prompt, and adjust its mystical style (backdrops, plates, epigraph, class colours) on top of the theme's mystic.json. "All collections"
 // is every source, unfiltered and plain, and has no settings. See core/collection.py.
 import { api, el, $, toast, connectSSE, initTopbar, collectionState, setCollection, trapErrors } from "/assets/kumo.js";
@@ -130,26 +130,27 @@ function renderEditor() {
       el("span", { class: "muted" }, "Each part follows the theme until you override it for this collection.")),
     el("div", { class: "panel-body", id: "style-body" }));
 
-  $("#editor").replaceChildren(el("div", { class: "panel coll-head" }, head), details, sources, renderGhost(), style);
+  $("#editor").replaceChildren(el("div", { class: "panel coll-head" }, head), details, sources, renderPersona(), style);
   renderStyleBody();
 }
 
-// The ghost: a system prompt for an agent that speaks as the collection's primary authority and answers from its
-// sources through the MCP tools. Placeholders are filled in when it is used (core/collection.py: ghost_prompt).
-function renderGhost() {
-  const g = draft.ghost || (draft.ghost = { name: "", prompt: "" });
-  const preview = el("pre", { class: "ghost-preview" });
+// The persona ex libris: a system prompt for an agent that gives voice to the collection's primary authority, as their
+// works and what was written about them preserve it, and answers from its sources through the MCP tools. Placeholders
+// are filled in when it is used (core/collection.py: persona_prompt).
+function renderPersona() {
+  const g = draft.persona || (draft.persona = { name: "", prompt: "" });
+  const preview = el("pre", { class: "persona-preview" });
   preview.hidden = true;
-  const area = el("textarea", { class: "ghost-prompt", rows: 16, "aria-label": "Ghost prompt",
-    placeholder: "A system prompt for the ghost. Start from the template, then make it this authority's own.",
+  const area = el("textarea", { class: "persona-prompt", rows: 16, "aria-label": "Persona prompt",
+    placeholder: "A system prompt for the persona. Start from the template, then make it this authority's own.",
     oninput: (e) => { g.prompt = e.target.value; preview.hidden = true; touch(); } }, g.prompt || "");
   const name = el("input", { type: "text", value: g.name || "", placeholder: "e.g. Carl Gustav Jung",
     oninput: (e) => { g.name = e.target.value; touch(); } });
-  const filled = async () => (await api("/api/ghost/preview", { json: { item: itemOf(draft) } })).prompt;
+  const filled = async () => (await api("/api/persona/preview", { json: { item: itemOf(draft) } })).prompt;
   const run = (fn) => async () => { try { await fn(); } catch (e) { toast(e.message, true); } };
   const template = () => {
     if (g.prompt && !confirm("Replace the prompt with the template?")) return;
-    g.prompt = info.ghost_template || ""; area.value = g.prompt; preview.hidden = true; touch();
+    g.prompt = info.persona_template || ""; area.value = g.prompt; preview.hidden = true; touch();
   };
   const show = run(async () => {
     if (!preview.hidden) { preview.hidden = true; return; }
@@ -157,26 +158,26 @@ function renderGhost() {
   });
   const copy = run(async () => {
     await navigator.clipboard.writeText(await filled());
-    toast(`Copied the ghost prompt of ${draft.title || draft.id}`);
+    toast(`Copied the persona prompt of ${draft.title || draft.id}`);
   });
-  const placeholders = Object.entries(info.ghost_placeholders || {}).flatMap(([k, v], i) =>
+  const placeholders = Object.entries(info.persona_placeholders || {}).flatMap(([k, v], i) =>
     [i ? "; " : "", el("code", {}, k), ` ${v}`]);
   const field = (label, input) => el("label", { class: "field" }, el("span", {}, label), input);
   return el("div", { class: "panel" },
-    el("div", { class: "panel-head" }, el("h3", {}, "Ghost"),
-      el("span", { class: "muted" }, "An agent that speaks as this collection's primary authority."),
+    el("div", { class: "panel-head" }, el("h3", {}, "Persona ex libris"),
+      el("span", { class: "muted" }, "The voice of this collection's primary authority, as the books preserve it."),
       el("span", { class: "spacer" }),
       el("button", { type: "button", class: "small ghost", onclick: template }, "Start from the template"),
       el("button", { type: "button", class: "small ghost", onclick: show }, "Preview"),
       el("button", { type: "button", class: "small", onclick: copy }, "Copy prompt")),
-    el("div", { class: "panel-body ghost-body" },
+    el("div", { class: "panel-body persona-body" },
       field("Authority", name),
       field("Prompt", area),
       el("small", { class: "muted" }, "Filled in when used: ", ...placeholders, "."),
       preview,
-      el("p", { class: "muted" }, "Agents get it from the workspace's MCP server, after you save: the ", el("code", {}, "ghost"),
-        " prompt with this collection's id (in Claude Code ", el("code", {}, `/mcp__<server>__ghost ${draft.id || "<id>"}`),
-        "; in Claude Desktop, + → Add from <server>), or the ", el("code", {}, "kg_ghost"), " tool. Or copy it here.")));
+      el("p", { class: "muted" }, "Agents get it from the workspace's MCP server, after you save: the ", el("code", {}, "persona"),
+        " prompt with this collection's id (in Claude Code ", el("code", {}, `/mcp__<server>__persona ${draft.id || "<id>"}`),
+        "; in Claude Desktop, + → Add from <server>), or the ", el("code", {}, "kg_persona"), " tool. Or copy it here.")));
 }
 
 const itemOf = (d) => { const { _default, source_count, ...item } = d; return item; };

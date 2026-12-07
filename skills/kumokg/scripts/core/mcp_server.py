@@ -1,6 +1,6 @@
 """Zero-config local MCP server exposing a KumoKG workspace graph over stdio.
 
-Tools: ``kg_collections``, ``kg_ghost``, ``kg_query``, ``kg_ppr_multihop``, ``kg_get_evidence``, ``kg_time_travel``, ``kg_patch``, ``kg_doctor``,
+Tools: ``kg_collections``, ``kg_persona``, ``kg_query``, ``kg_ppr_multihop``, ``kg_get_evidence``, ``kg_time_travel``, ``kg_patch``, ``kg_doctor``,
 ``kg_export``. Works with the MCP Python SDK 2.x (``MCPServer``) and 1.x (``FastMCP``); when the ``[mcp]`` extra
 is missing, ``serve`` raises :class:`McpUnavailable` with an install hint instead of a traceback.
 """
@@ -32,13 +32,14 @@ class KGTools:
 
         return summary(self.ws)
 
-    def kg_ghost(self, collection: str | None = None) -> dict[str, Any]:
-        """The ghost of a collection: a system prompt for speaking as its primary authority (e.g. an author whose
-        library the collection is) and answering from its sources with these tools. Collections with a ghost are
-        marked in kg_collections. Adopt the returned `prompt` as your instructions."""
-        from .collection import ghost_prompt
+    def kg_persona(self, collection: str | None = None) -> dict[str, Any]:
+        """The persona ex libris of a collection: a system prompt for giving voice to its primary authority (e.g. an
+        author whose library the collection is) as their works and what was written about them preserve it, answering
+        from its sources with these tools. Collections with a persona are marked in kg_collections. Adopt the
+        returned `prompt` as your instructions."""
+        from .collection import persona_prompt
 
-        return ghost_prompt(self.ws, collection)
+        return persona_prompt(self.ws, collection)
 
     def kg_query(self, question: str, mode: str = "local", hops: int = 2, as_of: str | None = None,
                  max_tokens: int = 1500, collection: str | None = None) -> dict[str, Any]:
@@ -102,7 +103,7 @@ class KGTools:
         return {"target": target, "out_dir": res["out_dir"], "parity": res["parity"], "files": [f["path"] for f in res["files"]]}
 
 
-TOOL_NAMES = ("kg_collections", "kg_ghost", "kg_query", "kg_ppr_multihop", "kg_get_evidence", "kg_time_travel", "kg_patch", "kg_doctor", "kg_export")
+TOOL_NAMES = ("kg_collections", "kg_persona", "kg_query", "kg_ppr_multihop", "kg_get_evidence", "kg_time_travel", "kg_patch", "kg_doctor", "kg_export")
 
 
 def _server_class():
@@ -127,17 +128,18 @@ def build_server(ws: Workspace):
         "KumoKG knowledge graph for workspace " + str(ws.root) + ". Use kg_query for grounded answers, kg_ppr_multihop "
         "for multi-hop paths, kg_get_evidence to cite, kg_time_travel for historical states, kg_patch to correct facts "
         "(always with a verbatim quote) and kg_doctor/kg_export for health and database export. kg_collections lists "
-        "the collections (pass collection=<id> to narrow any tool); kg_ghost gives a collection's ghost persona prompt."))
+        "the collections (pass collection=<id> to narrow any tool); kg_persona gives a collection's persona ex libris prompt."))
     for name in TOOL_NAMES:
         fn = getattr(tools, name)
         server.tool(name=name, description=(fn.__doc__ or "").strip())(fn)
 
-    def ghost(collection: str) -> str:
-        return tools.kg_ghost(collection)["prompt"]
+    def persona(collection: str) -> str:
+        return tools.kg_persona(collection)["prompt"]
 
-    # a prompt (a slash command in Claude Code, "Add from <server>" in Claude Desktop) that starts a ghost conversation
-    server.prompt(name="ghost", description="Speak with the ghost of a collection's primary authority, who answers "
-                  "from the collection's sources. Argument: the collection id (see kg_collections).")(ghost)
+    # a prompt (a slash command in Claude Code, "Add from <server>" in Claude Desktop) that starts a conversation
+    server.prompt(name="persona", description="Speak with the persona ex libris of a collection's primary authority: "
+                  "their voice as the collection's sources preserve it. Argument: the collection id (see "
+                  "kg_collections).")(persona)
     return server
 
 
